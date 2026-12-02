@@ -564,7 +564,7 @@ xray:
   kcp_cat_enc: "🔐 Encryption Layer (2)"
   kcp_cat_obf: "🌀 Obfuscation Layer (3)"
   kcp_cat_dis: "🎭 Disguise Layer (6)"
-  kcp_cat_ext: "⚡ Extension Layer (3)"
+  kcp_cat_ext: "⚡ Extension Layer (2)"
   kcp_select_mask: "<b>%{0}</b> — Select mask to add"
   kcp_current_stack: "📋 <b>Current Mask Stack:</b>"
   kcp_add_more: "➕ Continue Adding Mask Layers"
@@ -579,6 +579,43 @@ xray:
   kcp_select_cat_stack: "📋 <b>Current Mask Stack:</b>\n%{0}\n\n➕ <b>Select mask category</b> (%{1} layers reached)"
   kcp_stack_config: "🚀 <b>KCP Configuration</b>\n\n📋 <b>Mask Stack (Outer→Inner):</b>\n%{0}%{1}\n\n%{2}"
   kcp_batch_title: "🚀 <b>KCP Configuration - Batch Create</b>\n\n📋 <b>Mask Stack:</b>\n%{0}\n\n🌐 IP Version: <b>%{1}</b>\n\n%{2}"
+  kcp_xdns_btn: "📡 XDNS Node (own domain required)"
+  xdns_title: |
+    📡 <b>XDNS Node (own domain + NS delegation + UDP 53)</b>
+
+    Official mode: client → public resolver → your authoritative NS → this host on UDP <b>53</b>
+
+    ✅ <b>Prerequisites (all 7 are required)</b>
+    1️⃣ You own a zone, e.g. <code>t.example.com</code>
+    2️⃣ The <b>A record</b> of <code>a.example.com</code> → this host's public IP
+    3️⃣ The <b>NS record</b> of <code>t.example.com</code> is delegated to that A record host
+    4️⃣ <b>UDP 53</b> is reachable on this server (firewall / security group, including IPv6)
+    5️⃣ Only 1 XDNS node per public IP
+    6️⃣ Client <b>MTU 130</b> recommended (panels commonly use 77), <b>TTI 200</b>
+    7️⃣ Core version <b>≥ 26.10.21</b> (object format + DoH h2/h3)
+
+    ⚠️ The host holding the A record must not be a subdomain of the host holding the NS record.
+    ⚠️ This tool will not register a domain, will not modify NS/A records, and will not stop services occupying port 53.
+
+    📋 Tap "Start Setup" and enter your domain.
+  xdns_begin_btn: "Start Setup"
+  xdns_domain_prompt: "Enter your domain, e.g. t.example.com"
+  xdns_domain_invalid: "❌ Invalid domain: %{0}"
+  xdns_resolver_title: "✅ Domain accepted: <b>%{0}</b>\n\nSelect a resolver (client → public resolver):"
+  xdns_resolver_udp: "UDP 1.1.1.1"
+  xdns_resolver_doh2: "DoH h2"
+  xdns_resolver_doh3: "DoH h3"
+  xdns_progress: "⏳ Generating XDNS node (%{0})..."
+  xdns_done: "✅ <b>XDNS node created</b>\n\n🌐 Domain: <b>%{0}</b>\n🔎 Resolver: <b>%{1}</b>\n\n🔗 <code>%{2}</code>"
+  xdns_config_file: "📁 Config file: %{0}"
+  xdns_client_hint: "💡 Client MTU 130 recommended (panels commonly use 77), TTI 200."
+  xdns_warn_ns: "⚠️ No NS/A record pointing to this server's public IP was detected (non-blocking). Confirm the A record points to this host and the NS record is delegated to that A record host; the A record host must not be a subdomain of the NS record host."
+  xdns_warn_security: "⚠️ Security notice: the stable release does not yet include fix #7507 (unauthenticated malformed UDP queries can crash the process), so a publicly exposed UDP 53 carries a crash risk (non-blocking). This warning is removed by the code once the fix ships in a stable release."
+  xdns_fail: "❌ Generation failed: %{0}"
+  xdns_port_busy: "❌ UDP 53 is already in use. Common owners: systemd-resolved / AdGuard Home / dnsmasq. This tool will not stop those services automatically; free the port and retry."
+  xdns_version_low: "❌ Core version too old: %{0} (XDNS requires ≥ 26.10.21)"
+  xdns_exists: "❌ An XDNS node already exists. Delete it first (only 1 per public IP)."
+  xdns_timeout: "⏳ Domain input timed out and was cancelled. Please start again."
   user_list_title: "👥 <b>User List</b>\nFile: <code>%{0}</code>"
   user_del_confirm: "⚠️ <b>Confirm Delete</b>\n\nDelete user <code>%{0}</code>?\n(Note: Current version does not support single user deletion logic; this action may only be for UI demo.)"
   user_del_not_supported: "🗑 Single user deletion not supported: %{0}"

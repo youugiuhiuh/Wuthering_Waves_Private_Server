@@ -7,10 +7,11 @@ use crate::core::security::acme::{AcmeManager, CertPaths, XhttpDeployMode};
 use crate::core::singbox::hysteria2::{Hy2LinkStyle, Hysteria2ObfsType};
 use crate::core::system::SystemMonitor;
 use crate::core::system::maintenance::MaintenanceManager;
-use crate::core::types::{DomainFlowSource, IpVersion};
+use crate::core::types::{DomainFlowSource, DomainInputState, DomainInputStep, IpVersion};
 use crate::core::xray::installer::{RealityInstallOutcome, RealityInstaller};
 use crate::core::xray::routing::{RoutingManager, RuleDef};
-use crate::core::xray::{ConfigManager, KcpMask, Proto};
+use crate::core::xray::xdns::{XdnsPreflightError, preflight_xdns};
+use crate::core::xray::{ConfigManager, KcpMask, Proto, XdnsResolver};
 use crate::shared::handlers::message::provider_credential_guidance;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
 use crate::utils;
@@ -155,6 +156,181 @@ pub async fn run_standalone_xhttp_tls(
     Ok(())
 }
 
+// ── Standalone XDNS ─────────────────────────────────────────────────
+
+/// 预检失败 → 用户可见文案。
+///
+/// 抽成纯函数：三种失败各走自己的 i18n 键（规范 §7），不能共用一条兜底；
+/// 也便于在不碰真实 UDP 53 / 真实核心二进制的条件下断言这个映射。
+pub(crate) fn xdns_preflight_error_text(e: &XdnsPreflightError) -> String {
+    match e {
+        XdnsPreflightError::CoreVersion(version) => {
+            t!("xray.xdns_version_low", "0" => version.as_str()).into_owned()
+        }
+        XdnsPreflightError::PortBusy => t!("xray.xdns_port_busy").into_owned(),
+        XdnsPreflightError::Exists => t!("xray.xdns_exists").into_owned(),
+    }
+}
+
+/// `u_xdns_resolver:<code>` → 解析器。
+///
+/// 非法码返回 `None`（回调静默忽略），绝不兜底成 UDP：猜错上游会让节点直接不可用。
+pub(crate) fn xdns_resolver_from_callback(data: &str) -> Option<XdnsResolver> {
+    XdnsResolver::from_code(data.strip_prefix("u_xdns_resolver:")?)
+}
+
+/// 纯判定：这次「选解析器」回调是否该启动生成，以及启动什么。
+///
+/// 抽成纯函数是为了让前置条件能被断言而不触发落盘——生成流程会写配置文件并
+/// reload 核心，测试里绝不能真的跑进去（在装了真实核心的机器上跑测试会凭空
+/// 多出一个 UDP 53 入站）。
+pub(crate) fn xdns_ready_target(
+    flow: Option<&DomainInputState>,
+    data: &str,
+) -> Option<(String, XdnsResolver)> {
+    let flow = flow?;
+    // 既要是 XDNS 的会话，也要已经走到「选解析器」这一步，否则会消费掉别的
+    // 流程（或本流程更早步骤）的输入。
+    if flow.source != DomainFlowSource::Xdns || flow.step != DomainInputStep::AwaitXdnsResolver {
+        return None;
+    }
+    let resolver = xdns_resolver_from_callback(data)?;
+    flow.domain.clone().map(|domain| (domain, resolver))
+}
+
+/// 生成单个 XDNS 节点（规范 §5.3 / §7）。
+///
+/// 预检任一阻断项失败时只发提示并返回 `Ok(())`：**不写配置文件、不 reload**，
+/// 避免在 53 不可用的情况下留下半成品入站。
+pub async fn run_standalone_xdns(
+    domain: String,
+    resolver: XdnsResolver,
+    adapter: Arc<dyn BotAdapter>,
+    target: TargetId,
+) -> anyhow::Result<()> {
+    let ip_version = {
+        let (v4, v6) = tokio::join!(
+            SystemMonitor::get_public_ip(),
+            SystemMonitor::get_public_ipv6(),
+        );
+        match (&v4, &v6) {
+            (Ok(_), Ok(_)) => IpVersion::SplitStackV4Primary,
+            (Ok(_), Err(_)) => IpVersion::IPv4,
+            (Err(_), Ok(_)) => IpVersion::IPv6,
+            _ => IpVersion::IPv4,
+        }
+    };
+
+    let _ = adapter
+        .send_message(
+            &target,
+            MessageContent {
+                text: t!("xray.xdns_progress", "0" => resolver.label()).into_owned(),
+                markup: None,
+            },
+        )
+        .await;
+
+    if let Err(e) = preflight_xdns().await {
+        let _ = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: xdns_preflight_error_text(&e),
+                    markup: None,
+                },
+            )
+            .await;
+        log::warn!("XDNS 预检未通过，已放弃生成: {e}");
+        return Ok(());
+    }
+
+    // 非阻断提示（规范 §7「不阻断但需提示」）。
+    for warn in [
+        t!("xray.xdns_warn_security").into_owned(),
+        t!("xray.xdns_warn_ns").into_owned(),
+    ] {
+        let _ = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: warn,
+                    markup: None,
+                },
+            )
+            .await;
+    }
+
+    match ConfigManager::create_xdns_node(&domain, &resolver, ip_version).await {
+        Ok(result) => {
+            // 链接含节点密钥，随结果消息一起到期删除。
+            let mut message_ids: Vec<String> = Vec::new();
+            let link = result.links.first().cloned().unwrap_or_default();
+
+            let mut text = t!(
+                "xray.xdns_done",
+                "0" => domain.as_str(),
+                "1" => resolver.label(),
+                "2" => link.as_str()
+            )
+            .into_owned();
+            if let Some(filename) = result.config_file {
+                text.push_str(&format!(
+                    "\n\n{}",
+                    t!("xray.xdns_config_file", "0" => filename)
+                ));
+            }
+
+            match adapter
+                .send_message(&target, MessageContent { text, markup: None })
+                .await
+            {
+                Ok(msg) => message_ids.push(msg.0),
+                Err(e) => log::warn!("XDNS 结果消息发送失败: {e}"),
+            }
+
+            // 客户端参数不在链接里（规范 §6.2），必须单独提示。
+            if let Ok(msg) = adapter
+                .send_message(
+                    &target,
+                    MessageContent {
+                        text: t!("xray.xdns_client_hint").into_owned(),
+                        markup: None,
+                    },
+                )
+                .await
+            {
+                message_ids.push(msg.0);
+            }
+
+            let adapter_clone = adapter.clone();
+            let target_clone = target.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_secs(60)).await;
+                for id_str in message_ids {
+                    let mid = MessageId(id_str);
+                    if let Err(e) = adapter_clone.delete_message(&target_clone, &mid).await {
+                        log::warn!("删除消息失败: {}", e);
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            let _ = adapter
+                .send_message(
+                    &target,
+                    MessageContent {
+                        text: t!("xray.xdns_fail", "0" => e.to_string()).into_owned(),
+                        markup: None,
+                    },
+                )
+                .await;
+        }
+    }
+
+    Ok(())
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────
 
 async fn show_reality_batch_prompt(
@@ -230,6 +406,8 @@ pub async fn show_domain_choice(event: &CallbackEvent, source: DomainFlowSource)
         DomainFlowSource::CustomAllowlist => "custom_allowlist",
         // 自检同样不经过该选择（它从不产出 DomainReady）。
         DomainFlowSource::CustomAllowlistCheck => "custom_allowlist_check",
+        // XDNS 走自己的对话框（域名 → 解析器），不经过「是否申请证书」这个选择。
+        DomainFlowSource::Xdns => "xdns",
     };
     let buttons = vec![
         vec![InlineButton {
@@ -2554,6 +2732,10 @@ async fn handle_kcp_init(event: &CallbackEvent) -> HandlerResult {
             },
         ],
         vec![InlineButton {
+            text: t!("xray.kcp_xdns_btn").into(),
+            data: "u_xdns_init".into(),
+        }],
+        vec![InlineButton {
             text: t!("menu.back").into(),
             data: "m_xray_mgmt".into(),
         }],
@@ -2572,6 +2754,88 @@ async fn handle_kcp_init(event: &CallbackEvent) -> HandlerResult {
         .await?;
 
     Ok(HandlerAction::Done)
+}
+
+// ── XDNS（独立节点流程：自有域名 + NS 委派 + UDP 53） ──────────────────
+
+async fn handle_xdns_init(event: &CallbackEvent) -> HandlerResult {
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.xdns_begin_btn").into(),
+            data: "u_xdns_begin".into(),
+        }],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: "u_kcp_init".into(),
+        }],
+    ];
+
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xdns_title").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_xdns_begin(event: &CallbackEvent, state: &AppState) -> HandlerResult {
+    state
+        .start_domain_input(
+            event.target.0.clone(),
+            DomainFlowSource::Xdns,
+            std::time::Instant::now(),
+        )
+        .await;
+    event
+        .adapter
+        .send_message(
+            &event.target,
+            MessageContent {
+                text: t!("xray.xdns_domain_prompt").into_owned(),
+                markup: None,
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_xdns_resolver(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let flow = state.domain_input_snapshot(&event.target.0).await;
+    // 先判定再消费：非法回调码不该把用户已经输好的域名状态弄丢。
+    let Some((domain, resolver)) = xdns_ready_target(flow.as_ref(), data) else {
+        return Ok(HandlerAction::Done);
+    };
+    state.take_domain_input(&event.target.0).await;
+
+    let adapter = event.adapter.clone();
+    let target = event.target.clone();
+    tokio::spawn(async move {
+        if let Err(e) = run_standalone_xdns(domain, resolver, adapter, target).await {
+            log::error!("run_standalone_xdns failed: {}", e);
+        }
+    });
+
+    Ok(HandlerAction::Done)
+}
+
+/// 「返回」：丢掉解析器选择会话再回 KCP 菜单。
+///
+/// 不直接复用 `u_kcp_init`：那样会把会话留在 `AwaitXdnsResolver`，
+/// 用户回到菜单后随便发条消息都会被吞掉，直到 120 秒超时。
+async fn handle_xdns_cancel(event: &CallbackEvent, state: &AppState) -> HandlerResult {
+    state.take_domain_input(&event.target.0).await;
+    handle_kcp_init(event).await
 }
 
 async fn handle_kcp_cat(event: &CallbackEvent) -> HandlerResult {
@@ -3504,6 +3768,10 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_hy2_batch_hop:") => handle_hy2_batch_hop(event).await,
         d if d.starts_with("u_hy2_batch_exec:") => handle_hy2_batch_exec(event).await,
         "u_kcp_init" => handle_kcp_init(event).await,
+        "u_xdns_init" => handle_xdns_init(event).await,
+        "u_xdns_begin" => handle_xdns_begin(event, state).await,
+        "u_xdns_cancel" => handle_xdns_cancel(event, state).await,
+        d if d.starts_with("u_xdns_resolver:") => handle_xdns_resolver(event, state, d).await,
         d if d.starts_with("u_kcp_cat:") => handle_kcp_cat(event).await,
         d if d.starts_with("u_kcp_add:") => handle_kcp_add(event).await,
         d if d.starts_with("u_kcp_more:") => handle_kcp_more(event).await,
@@ -4340,5 +4608,373 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(last_text.contains("AWS S3"));
+    }
+
+    // ── XDNS ─────────────────────────────────────────────────────────
+
+    /// 预检的三种失败各有独立文案，且必须是按变体选键而不是共用一条兜底：
+    /// 版本过低要带上读到的版本号（用户才知道该升什么），端口占用要提 53。
+    #[test]
+    fn test_xdns_preflight_error_text_maps_each_variant() {
+        let core = xdns_preflight_error_text(&XdnsPreflightError::CoreVersion("26.9.30".into()));
+        let busy = xdns_preflight_error_text(&XdnsPreflightError::PortBusy);
+        let exists = xdns_preflight_error_text(&XdnsPreflightError::Exists);
+
+        assert_eq!(
+            core,
+            t!("xray.xdns_version_low", "0" => "26.9.30").into_owned(),
+            "版本过低必须走 xray.xdns_version_low 并代入版本号"
+        );
+        assert!(
+            core.contains("26.9.30"),
+            "文案里必须出现读到的版本号: {core}"
+        );
+        assert_eq!(busy, t!("xray.xdns_port_busy").into_owned());
+        assert!(busy.contains("53"), "端口占用必须提到 53: {busy}");
+        assert_eq!(exists, t!("xray.xdns_exists").into_owned());
+
+        assert_ne!(core, busy, "三种失败不能有同一份文案");
+        assert_ne!(busy, exists, "三种失败不能有同一份文案");
+        assert_ne!(core, exists, "三种失败不能有同一份文案");
+    }
+
+    /// 回调里只有 udp/doh2/doh3 三个合法码；`tcp`（旧版发送有 bug，v1 不提供）
+    /// 与空码都必须判为非法，且绝不能被兜底成 UDP。
+    #[test]
+    fn test_xdns_resolver_from_callback_parses_known_codes() {
+        assert_eq!(
+            xdns_resolver_from_callback("u_xdns_resolver:udp"),
+            Some(XdnsResolver::Udp)
+        );
+        assert_eq!(
+            xdns_resolver_from_callback("u_xdns_resolver:doh2"),
+            Some(XdnsResolver::Doh2)
+        );
+        assert_eq!(
+            xdns_resolver_from_callback("u_xdns_resolver:doh3"),
+            Some(XdnsResolver::Doh3)
+        );
+
+        assert_eq!(xdns_resolver_from_callback("u_xdns_resolver:tcp"), None);
+        assert_eq!(xdns_resolver_from_callback("u_xdns_resolver:"), None);
+        assert_eq!(xdns_resolver_from_callback(""), None);
+        assert_eq!(xdns_resolver_from_callback("u_xdns_begin"), None);
+        assert_eq!(xdns_resolver_from_callback("u_kcp_init"), None);
+
+        // 按钮产出的 data 与解析器必须闭环，否则用户点了没反应。
+        for resolver in XdnsResolver::ALL {
+            let data = format!("u_xdns_resolver:{}", resolver.code());
+            assert_eq!(
+                xdns_resolver_from_callback(&data),
+                Some(resolver),
+                "按钮 data {data:?} 必须能被回调解析"
+            );
+        }
+    }
+
+    /// KCP 菜单必须出现 XDNS 独立入口，且「返回」仍是最后一行。
+    #[tokio::test]
+    async fn test_kcp_menu_has_xdns_entry() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("42".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_kcp_init".into(),
+            callback_id: "cb_kcp".into(),
+            session_timeout_secs: 60,
+        };
+
+        handle_kcp_init(&event).await.unwrap();
+
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        assert!(
+            buttons.contains(&"u_xdns_init".to_string()),
+            "KCP 菜单缺 XDNS 入口: {buttons:?}"
+        );
+        let pos = buttons.iter().position(|d| d == "u_xdns_init").unwrap();
+        let back = buttons.iter().position(|d| d == "m_xray_mgmt").unwrap();
+        assert!(pos < back, "XDNS 入口必须在返回按钮上方: {buttons:?}");
+    }
+
+    /// `u_xdns_init` 只做说明 + 开始/返回，不发任何状态（开始才建状态）。
+    #[tokio::test]
+    async fn test_xdns_init_shows_begin_and_back() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("42".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_xdns_init".into(),
+            callback_id: "cb_xdns".into(),
+            session_timeout_secs: 60,
+        };
+
+        let res = handle(
+            &event,
+            &AppState::new(
+                Some(42),
+                None,
+                None,
+                Arc::new(NoopDestruct),
+                None,
+                60,
+                adapter.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res, HandlerAction::Done);
+
+        assert_eq!(
+            adapter.button_data.lock().unwrap().clone(),
+            vec!["u_xdns_begin", "u_kcp_init"]
+        );
+        let text = adapter.sent.lock().unwrap().join("\n");
+        assert!(
+            text.contains(&t!("xray.xdns_title").into_owned()),
+            "应显示前提说明: {text}"
+        );
+    }
+
+    /// 「开始配置」把会话置成 XDNS + AwaitDomain，并发出域名输入提示。
+    #[tokio::test]
+    async fn test_xdns_begin_starts_domain_input() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = AppState::new(
+            Some(42),
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        );
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("xdns_chat".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_xdns_begin".into(),
+            callback_id: "cb_begin".into(),
+            session_timeout_secs: 60,
+        };
+
+        let res = handle(&event, &state).await.unwrap();
+        assert_eq!(res, HandlerAction::Done);
+
+        let flow = state
+            .domain_input_snapshot("xdns_chat")
+            .await
+            .expect("必须建立域名输入会话");
+        assert_eq!(flow.source, DomainFlowSource::Xdns);
+        assert_eq!(flow.step, DomainInputStep::AwaitDomain);
+        assert_eq!(
+            adapter
+                .sent
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_default(),
+            t!("xray.xdns_domain_prompt").into_owned()
+        );
+    }
+
+    /// 「返回」清掉解析器选择会话再回 KCP 菜单。
+    ///
+    /// 不清就会留下 `AwaitXdnsResolver` 的僵尸会话，用户在菜单里随便发条消息
+    /// 都会被静默吞掉，直到 120 秒超时。
+    #[tokio::test]
+    async fn test_xdns_cancel_clears_session_and_returns_to_menu() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = AppState::new(
+            Some(42),
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        );
+        state
+            .start_domain_input(
+                "cancel_chat".into(),
+                DomainFlowSource::Xdns,
+                std::time::Instant::now(),
+            )
+            .await;
+        assert!(
+            state
+                .transition_domain_input(
+                    "cancel_chat",
+                    DomainInputStep::AwaitDomain,
+                    DomainInputStep::AwaitXdnsResolver,
+                    Some("t.example.com".into()),
+                )
+                .await
+        );
+
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("cancel_chat".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("200".into()),
+            data: "u_xdns_cancel".into(),
+            callback_id: "cb_cancel".into(),
+            session_timeout_secs: 60,
+        };
+        assert_eq!(handle(&event, &state).await.unwrap(), HandlerAction::Done);
+
+        assert!(
+            state.domain_input_snapshot("cancel_chat").await.is_none(),
+            "返回必须清会话"
+        );
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        assert!(
+            buttons.contains(&"u_kcp_cat:enc".to_string()),
+            "应回到 KCP 菜单: {buttons:?}"
+        );
+    }
+
+    /// 前置条件不成立（无会话 / 会话不在 `AwaitXdnsResolver`）时必须静默返回，
+    /// 绝不能顺手把别人的域名会话 take 掉。
+    #[tokio::test]
+    async fn test_xdns_resolver_requires_awaiting_state() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = AppState::new(
+            Some(42),
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        );
+
+        // 无会话。
+        let no_state = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("nobody".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_xdns_resolver:udp".into(),
+            callback_id: "cb_none".into(),
+            session_timeout_secs: 60,
+        };
+        assert_eq!(
+            handle(&no_state, &state).await.unwrap(),
+            HandlerAction::Done
+        );
+
+        // 会话仍是 AwaitDomain（域名还没校验通过）：不能被消费。
+        state
+            .start_domain_input(
+                "early".into(),
+                DomainFlowSource::Xdns,
+                std::time::Instant::now(),
+            )
+            .await;
+        let early = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("early".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("101".into()),
+            data: "u_xdns_resolver:doh3".into(),
+            callback_id: "cb_early".into(),
+            session_timeout_secs: 60,
+        };
+        assert_eq!(handle(&early, &state).await.unwrap(), HandlerAction::Done);
+        assert!(
+            state.domain_input_snapshot("early").await.is_some(),
+            "步骤不匹配时不得消费会话"
+        );
+    }
+
+    fn xdns_state(step: DomainInputStep, domain: Option<&str>) -> DomainInputState {
+        DomainInputState {
+            updated_at: std::time::Instant::now(),
+            source: DomainFlowSource::Xdns,
+            step,
+            domain: domain.map(str::to_string),
+        }
+    }
+
+    /// 「选解析器」回调的启动判定：四类不该启动的输入都必须是 `None`，
+    /// 只有「XDNS 会话 + AwaitXdnsResolver + 已存域名 + 合法码」才启动。
+    ///
+    /// 这里刻意不跑 `handle_xdns_resolver`：真实路径会 spawn 生成流程，
+    /// 在装有核心的机器上会真的写盘 + reload。
+    #[test]
+    fn test_xdns_ready_target_guards() {
+        let awaiting = xdns_state(DomainInputStep::AwaitXdnsResolver, Some("t.example.com"));
+
+        assert_eq!(
+            xdns_ready_target(Some(&awaiting), "u_xdns_resolver:udp"),
+            Some(("t.example.com".to_string(), XdnsResolver::Udp))
+        );
+        assert_eq!(
+            xdns_ready_target(Some(&awaiting), "u_xdns_resolver:doh2"),
+            Some(("t.example.com".to_string(), XdnsResolver::Doh2))
+        );
+
+        // 码非法：不启动，也不该丢状态。
+        assert_eq!(
+            xdns_ready_target(Some(&awaiting), "u_xdns_resolver:tcp"),
+            None
+        );
+        // 步骤还停在 AwaitDomain：域名没校验通过，不能启动。
+        let early = xdns_state(DomainInputStep::AwaitDomain, None);
+        assert_eq!(xdns_ready_target(Some(&early), "u_xdns_resolver:udp"), None);
+        // 步骤对但没存域名：不启动。
+        let no_domain = xdns_state(DomainInputStep::AwaitXdnsResolver, None);
+        assert_eq!(
+            xdns_ready_target(Some(&no_domain), "u_xdns_resolver:udp"),
+            None
+        );
+        // 别的流程的会话不能被这个回调消费。
+        let mut other = xdns_state(DomainInputStep::AwaitXdnsResolver, Some("t.example.com"));
+        other.source = DomainFlowSource::Standalone;
+        assert_eq!(xdns_ready_target(Some(&other), "u_xdns_resolver:udp"), None);
+        // 没有会话。
+        assert_eq!(xdns_ready_target(None, "u_xdns_resolver:udp"), None);
+    }
+
+    /// 未知 `u_xdns_*` 前缀不得 panic 也不得被当成合法动作（路由落到兜底）。
+    #[tokio::test]
+    async fn test_unknown_xdns_callback_is_ignored() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = AppState::new(
+            Some(42),
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        );
+        for data in [
+            "u_xdns_resolver",
+            "u_xdns_resolver:",
+            "u_xdns_bogus",
+            "u_xdns_resolver:tcp",
+        ] {
+            let event = CallbackEvent {
+                adapter: adapter.clone(),
+                target: TargetId("42".into()),
+                user_id: "42".into(),
+                msg_id: MessageId("100".into()),
+                data: data.into(),
+                callback_id: "cb_unknown".into(),
+                session_timeout_secs: 60,
+            };
+            assert_eq!(
+                handle(&event, &state).await.unwrap(),
+                HandlerAction::Done,
+                "{data} 应被静默忽略"
+            );
+        }
     }
 }

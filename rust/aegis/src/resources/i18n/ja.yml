@@ -564,7 +564,7 @@ xray:
   kcp_cat_enc: "🔐 暗号化層 (2)"
   kcp_cat_obf: "🌀 難読化層 (3)"
   kcp_cat_dis: "🎭 偽装層 (6)"
-  kcp_cat_ext: "⚡ 拡張層 (3)"
+  kcp_cat_ext: "⚡ 拡張層 (2)"
   kcp_select_mask: "<b>%{0}</b> — 追加するマスクを選択"
   kcp_current_stack: "📋 <b>現在のマスクスタック:</b>"
   kcp_add_more: "➕ マスク層を追加"
@@ -579,6 +579,43 @@ xray:
   kcp_select_cat_stack: "📋 <b>現在のマスクスタック:</b>\n%{0}\n\n➕ <b>マスクカテゴリを選択</b> (%{1}層に達しました)"
   kcp_stack_config: "🚀 <b>KCP 設定</b>\n\n📋 <b>マスクスタック (外側→内側):</b>\n%{0}%{1}\n\n%{2}"
   kcp_batch_title: "🚀 <b>KCP 設定 - バッチ生成</b>\n\n📋 <b>マスクスタック:</b>\n%{0}\n\n🌐 IPバージョン: <b>%{1}</b>\n\n%{2}"
+  kcp_xdns_btn: "📡 XDNS ノード（独自ドメインが必須）"
+  xdns_title: |
+    📡 <b>XDNS ノード（独自ドメイン + NS 委任 + UDP 53）</b>
+
+    公式モード: クライアント → パブリックリゾルバ → 自分の権威 NS → 本機の UDP <b>53</b>
+
+    ✅ <b>前提条件（7 項目すべて必須）</b>
+    1️⃣ 独自 zone を保有（例: <code>t.example.com</code>）
+    2️⃣ <code>a.example.com</code> の <b>A レコード</b> → 本機のグローバル IP
+    3️⃣ <code>t.example.com</code> の <b>NS レコード</b> をその A レコードのホストへ委任
+    4️⃣ サーバー側の <b>UDP 53</b> が到達可能（ファイアウォール / セキュリティグループ、IPv6 含む）
+    5️⃣ 同一グローバル IP につき XDNS ノードは 1 つだけ
+    6️⃣ クライアント <b>MTU は 130 推奨</b>（パネルでは 77 が一般的）、<b>TTI 200</b>
+    7️⃣ コアバージョン <b>≥ 26.10.21</b>（オブジェクト形式 + DoH h2/h3）
+
+    ⚠️ A レコードを設定するホストは、NS レコードのホストのサブドメインにできません。
+    ⚠️ 本ツールはドメイン取得、NS/A レコードの変更、ポート 53 を占有しているサービスの停止を自動では行いません。
+
+    📋 「設定を開始」を押してドメインを入力してください。
+  xdns_begin_btn: "設定を開始"
+  xdns_domain_prompt: "ドメインを入力してください（例: t.example.com）"
+  xdns_domain_invalid: "❌ ドメインが無効です: %{0}"
+  xdns_resolver_title: "✅ ドメインを受理しました: <b>%{0}</b>\n\nリゾルバを選択してください（クライアント → パブリックリゾルバ）:"
+  xdns_resolver_udp: "UDP 1.1.1.1"
+  xdns_resolver_doh2: "DoH h2"
+  xdns_resolver_doh3: "DoH h3"
+  xdns_progress: "⏳ XDNS ノードを生成中 (%{0})..."
+  xdns_done: "✅ <b>XDNS ノードを生成しました</b>\n\n🌐 ドメイン: <b>%{0}</b>\n🔎 リゾルバ: <b>%{1}</b>\n\n🔗 <code>%{2}</code>"
+  xdns_config_file: "📁 設定ファイル: %{0}"
+  xdns_client_hint: "💡 クライアントの MTU は 130 を推奨（パネルでは 77 が一般的）、TTI 200。"
+  xdns_warn_ns: "⚠️ 本機のグローバル IP を指す NS/A レコードが検出できませんでした（非ブロック）。A レコードが本機を指し、NS レコードがその A レコードのホストへ委任されているか確認してください。A レコードのホストは NS レコードのホストのサブドメインにできません。"
+  xdns_warn_security: "⚠️ セキュリティ警告: 正式版にはまだ #7507 の修正（未認証の不正な UDP クエリでプロセスを落とせる問題）が含まれていません。UDP 53 を公開すると落とされるリスクがあります（非ブロック）。修正が正式リリースに含まれた後、この警告はコード側で削除されます。"
+  xdns_fail: "❌ 生成に失敗しました: %{0}"
+  xdns_port_busy: "❌ UDP 53 は既に使用中です。占有している可能性: systemd-resolved / AdGuard Home / dnsmasq。本ツールはこれらのサービスを自動停止しません。手動でポートを解放してから再試行してください。"
+  xdns_version_low: "❌ コアバージョンが古すぎます: %{0}（XDNS は ≥ 26.10.21 が必要）"
+  xdns_exists: "❌ XDNS ノードが既に存在します。先に削除してください（同一グローバル IP につき 1 つ）。"
+  xdns_timeout: "⏳ ドメイン入力がタイムアウトしたためキャンセルしました。最初からやり直してください。"
   user_list_title: "👥 <b>ユーザーリスト</b>\nファイル: <code>%{0}</code>"
   user_del_confirm: "⚠️ <b>削除確認</b>\n\nユーザー <code>%{0}</code> を削除しますか？\n(注意: 現在のバージョンは単一ユーザー削除ロジックをサポートしていません。この操作はUIデモ用です。)"
   user_del_not_supported: "🗑 単一ユーザー削除はサポートされていません: %{0}"

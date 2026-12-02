@@ -569,7 +569,7 @@ xray:
   kcp_cat_enc: "🔐 加密层 (2)"
   kcp_cat_obf: "🌀 混淆层 (3)"
   kcp_cat_dis: "🎭 伪装层 (6)"
-  kcp_cat_ext: "⚡ 扩展层 (3)"
+  kcp_cat_ext: "⚡ 扩展层 (2)"
   kcp_select_mask: "<b>%{0}</b> — 选择要添加的遮罩"
   kcp_current_stack: "📋 <b>当前遮罩栈:</b>"
   kcp_add_more: "➕ 继续添加遮罩层"
@@ -584,6 +584,43 @@ xray:
   kcp_select_cat_stack: "📋 <b>当前遮罩栈:</b>\n%{0}\n\n➕ <b>选择要添加的遮罩类别</b> (已达%{1}层)"
   kcp_stack_config: "🚀 <b>KCP 配置</b>\n\n📋 <b>遮罩栈 (外层→内层):</b>\n%{0}%{1}\n\n%{2}"
   kcp_batch_title: "🚀 <b>KCP 配置 - 批量生成</b>\n\n📋 <b>遮罩栈:</b>\n%{0}\n\n🌐 网络协议: <b>%{1}</b>\n\n%{2}"
+  kcp_xdns_btn: "📡 XDNS 节点（需自有域名）"
+  xdns_title: |
+    📡 <b>XDNS 节点（自有域名 + NS 委派 + UDP 53）</b>
+
+    官方模式：客户端 → 公共解析器 → 你的权威 NS → 本机 UDP <b>53</b>
+
+    ✅ <b>部署前提（7 条，必须全部满足）</b>
+    1️⃣ 你拥有一个独立 zone，例如 <code>t.example.com</code>
+    2️⃣ <code>a.example.com</code> 的 <b>A 记录</b> → 本机公网 IP
+    3️⃣ <code>t.example.com</code> 的 <b>NS 记录</b> 委派到该 A 记录主机
+    4️⃣ 服务端 <b>UDP 53</b> 可达（防火墙 / 安全组放行，含 IPv6）
+    5️⃣ 同一公网 IP 只能有 1 个 XDNS 节点
+    6️⃣ 客户端 <b>MTU 建议 130</b>（面板常用 77），<b>TTI 200</b>
+    7️⃣ 核心版本 <b>≥ 26.10.21</b>（对象格式 + DoH h2/h3）
+
+    ⚠️ 设置 A 记录的主机不能是 NS 记录主机的子域。
+    ⚠️ 本工具不会自动申请域名、不会自动修改 NS/A 记录，也不会自动停止占用 53 端口的服务。
+
+    📋 点击「开始配置」后输入域名。
+  xdns_begin_btn: "开始配置"
+  xdns_domain_prompt: "请输入域名，例如 t.example.com"
+  xdns_domain_invalid: "❌ 域名无效: %{0}"
+  xdns_resolver_title: "✅ 域名已接受: <b>%{0}</b>\n\n请选择解析器（客户端 → 公共解析器）："
+  xdns_resolver_udp: "UDP 1.1.1.1"
+  xdns_resolver_doh2: "DoH h2"
+  xdns_resolver_doh3: "DoH h3"
+  xdns_progress: "⏳ 正在生成 XDNS 节点 (%{0})..."
+  xdns_done: "✅ <b>XDNS 节点已生成</b>\n\n🌐 域名: <b>%{0}</b>\n🔎 解析器: <b>%{1}</b>\n\n🔗 <code>%{2}</code>"
+  xdns_config_file: "📁 配置文件: %{0}"
+  xdns_client_hint: "💡 客户端 MTU 建议 130（面板常用 77），TTI 200。"
+  xdns_warn_ns: "⚠️ 未检测到 NS/A 记录指向本机公网 IP（非阻断）。请确认 A 记录指向本机、NS 记录委派到该 A 记录主机；设置 A 记录的主机不能是 NS 记录主机的子域。"
+  xdns_warn_security: "⚠️ 安全提示：正式版尚未包含 #7507 修复（未认证的畸形 UDP 查询可打崩进程），公网暴露 UDP 53 有被打崩风险（非阻断）。该修复进入正式 release 后，此警告由代码侧自动移除。"
+  xdns_fail: "❌ 生成失败: %{0}"
+  xdns_port_busy: "❌ UDP 53 已被占用。常见占用者: systemd-resolved / AdGuard Home / dnsmasq。本工具不会自动停止这些服务，请手动释放端口后重试。"
+  xdns_version_low: "❌ 核心版本过低: %{0}（XDNS 需要 ≥ 26.10.21）"
+  xdns_exists: "❌ 已存在 XDNS 节点，请先删除（同一公网 IP 只允许 1 个）。"
+  xdns_timeout: "⏳ 域名输入超时，已自动取消。请重新开始。"
   user_list_title: "👥 <b>用户列表</b>\n文件: <code>%{0}</code>"
   user_del_confirm: "⚠️ <b>删除确认</b>\n\n您确定要删除用户 <code>%{0}</code> 吗？\n(注意：当前版本暂未实现单个用户删除逻辑，此操作可能仅用于演示 UI)"
   user_del_not_supported: "🗑 暂不支持删除单个用户: %{0}"

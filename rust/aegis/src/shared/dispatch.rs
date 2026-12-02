@@ -353,6 +353,11 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
             // 自定义放行流程从不产出 DomainReady（它直接写 routing 配置，不涉及证书部署），无需动作。
             // 生效自检同理：它以 CustomAllowlist 之外的来源区分只读判定，同样不产出 DomainReady。
             DomainFlowSource::CustomAllowlist | DomainFlowSource::CustomAllowlistCheck => {}
+            // XDNS 官方模式同样不产出 DomainReady：域名输入只推进到「解析器选择」，
+            // 节点生成由 `u_xdns_resolver:*` 回调直接触发 `run_standalone_xdns`。
+            // 在这里留空臂而不是并进上面一行，是为了让「XDNS 与证书部署无关」这条
+            // 结论和自定义放行分开成文——日后若给 XDNS 加部署动作，编译器会指到这里。
+            DomainFlowSource::Xdns => {}
         }
     }
 
