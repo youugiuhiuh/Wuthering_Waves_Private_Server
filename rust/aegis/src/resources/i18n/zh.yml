@@ -588,33 +588,44 @@ xray:
   xdns_title: |
     📡 <b>XDNS 节点（自有域名 + NS 委派 + UDP 53）</b>
 
-    官方模式：客户端 → 公共解析器 → 你的权威 NS → 本机 UDP <b>53</b>
+    1️⃣ <b>原理一句话</b>：客户端把数据伪装成普通 DNS 查询，所以只要能上网查域名的地方就能用。
 
-    ✅ <b>部署前提（7 条，必须全部满足）</b>
-    1️⃣ 你拥有一个独立 zone，例如 <code>t.example.com</code>
-    2️⃣ <code>a.example.com</code> 的 <b>A 记录</b> → 本机公网 IP
-    3️⃣ <code>t.example.com</code> 的 <b>NS 记录</b> 委派到该 A 记录主机
-    4️⃣ 服务端 <b>UDP 53</b> 可达（防火墙 / 安全组放行，含 IPv6）
-    5️⃣ 同一公网 IP 只能有 1 个 XDNS 节点
-    6️⃣ 客户端 <b>MTU 建议 130</b>（面板常用 77），<b>TTI 200</b>
-    7️⃣ 核心版本 <b>≥ 26.10.21</b>（对象格式 + DoH h2/h3）
+    2️⃣ <b>你需要一个域名</b>，例如 <code>example.com</code>。在哪买都行，不用备案，也不用证书。
 
-    ⚠️ 设置 A 记录的主机不能是 NS 记录主机的子域。
-    ⚠️ 本工具不会自动申请域名、不会自动修改 NS/A 记录，也不会自动停止占用 53 端口的服务。
+    3️⃣ <b>去 DNS 服务商后台加两条记录</b>（唯一的手工步骤，下面的 IP 换成你服务器的公网 IP）：
+    <pre>类型   主机名              值
+    A      a.example.com       203.0.113.10
+    NS     t.example.com       a.example.com</pre>
 
-    📋 点击「开始配置」后输入域名。
+    4️⃣ <b>这两条是什么意思</b>：全世界默认不认识 <code>t.example.com</code>。有人查它时，DNS 会顺着 NS 记录去问 <code>a.example.com</code> —— 也就是问你的服务器。所以服务器要开 <b>UDP 53</b> 来回答这些问题。
+
+    5️⃣ <b>客户端连的时候发生了什么</b>：客户端<b>不连你的 IP</b>。它去问 <code>1.1.1.1</code>（或阿里 / 腾讯 DoH）：<code>xxxxx.t.example.com</code> 的 TXT 记录是什么？解析器查不到，就按 NS 记录去问你的服务器；你的服务器把数据塞在应答里带回来。客户端只要能查 DNS 就能用，服务器 IP 全程不暴露。
+
+    6️⃣ <b>两种常见配错</b>：
+    • <code>t.example.com</code> 的 NS <b>必须指向你自己的机器</b>，不能填 Cloudflare / 域名商的 NS —— 它们不懂这个协议，只会回空，表现为「能连上但 0 速度」。
+    • 设置 A 记录的主机不能是 NS 记录主机的子域（<code>a</code> 不能在 <code>t</code> 下面）。
+
+    7️⃣ <b>其它前提</b>：服务端 53/udp 可达（防火墙 / 安全组放行）；同一公网 IP 只允许 <b>1 个</b> XDNS 节点；客户端 <b>MTU 建议 130</b>（面板常用 77）、<b>TTI 200</b>；核心版本 <b>≥ 26.10.21</b>。
+
+    ⚠️ 本工具不会自动申请域名、不会自动改 NS/A 记录，也不会自动停掉占用 53 端口的服务。
+
+    📋 点击「开始配置」后输入域名（例如 <code>t.example.com</code>）。
   xdns_begin_btn: "开始配置"
-  xdns_domain_prompt: "请输入域名，例如 t.example.com"
+  xdns_domain_prompt: "请输入要委派给本机的子域，例如 t.example.com（它的 NS 记录要指向你的服务器）。"
   xdns_domain_invalid: "❌ 域名无效: %{0}"
   xdns_resolver_title: "✅ 域名已接受: <b>%{0}</b>\n\n请选择解析器（客户端 → 公共解析器）："
   xdns_resolver_udp: "UDP 1.1.1.1"
   xdns_resolver_doh2: "DoH h2"
   xdns_resolver_doh3: "DoH h3"
+  xdns_resolver_doh_ali: "阿里 DoH（国内）"
+  xdns_resolver_doh_pub: "腾讯 DoH（国内）"
+  xdns_warn_domestic_doh: "⚠️ 用国内解析器（阿里 / 腾讯 DoH）换取墙内可达，代价是它能看到你全部查询名 —— 也就是整条隧道的内容分片，而且可能对高频随机子域限速。"
+  xdns_multi_domain_hint: "支持多个：最多 %{0} 个，用逗号分隔（例如 t.example.com, t2.example.org）；一个域名被拦时还能用另一个。"
   xdns_progress: "⏳ 正在生成 XDNS 节点 (%{0})..."
   xdns_done: "✅ <b>XDNS 节点已生成</b>\n\n🌐 域名: <b>%{0}</b>\n🔎 解析器: <b>%{1}</b>\n\n🔗 <code>%{2}</code>"
   xdns_config_file: "📁 配置文件: %{0}"
   xdns_client_hint: "💡 客户端 MTU 建议 130（面板常用 77），TTI 200。"
-  xdns_warn_ns: "⚠️ 未检测到 NS/A 记录指向本机公网 IP（非阻断）。请确认 A 记录指向本机、NS 记录委派到该 A 记录主机；设置 A 记录的主机不能是 NS 记录主机的子域。"
+  xdns_warn_ns: "⚠️ 本工具不会自动检查 NS/A 记录，请自己确认：a.example.com 的 A 记录指向本机公网 IP，t.example.com 的 NS 记录指向 a.example.com；设置 A 记录的主机不能是 NS 记录主机的子域。配错的表现是「能连上但 0 速度」。"
   xdns_warn_security: "⚠️ 安全提示：正式版尚未包含 #7507 修复（未认证的畸形 UDP 查询可打崩进程），公网暴露 UDP 53 有被打崩风险（非阻断）。该修复进入正式 release 后，此警告由代码侧自动移除。"
   xdns_fail: "❌ 生成失败: %{0}"
   xdns_port_busy: "❌ UDP 53 已被占用。常见占用者: systemd-resolved / AdGuard Home / dnsmasq。本工具不会自动停止这些服务，请手动释放端口后重试。"

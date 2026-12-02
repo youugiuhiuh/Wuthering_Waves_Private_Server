@@ -583,33 +583,44 @@ xray:
   xdns_title: |
     📡 <b>XDNS Node (own domain + NS delegation + UDP 53)</b>
 
-    Official mode: client → public resolver → your authoritative NS → this host on UDP <b>53</b>
+    1️⃣ <b>The idea in one line</b>: the client disguises your data as ordinary DNS queries, so it works anywhere you can resolve domain names.
 
-    ✅ <b>Prerequisites (all 7 are required)</b>
-    1️⃣ You own a zone, e.g. <code>t.example.com</code>
-    2️⃣ The <b>A record</b> of <code>a.example.com</code> → this host's public IP
-    3️⃣ The <b>NS record</b> of <code>t.example.com</code> is delegated to that A record host
-    4️⃣ <b>UDP 53</b> is reachable on this server (firewall / security group, including IPv6)
-    5️⃣ Only 1 XDNS node per public IP
-    6️⃣ Client <b>MTU 130</b> recommended (panels commonly use 77), <b>TTI 200</b>
-    7️⃣ Core version <b>≥ 26.10.21</b> (object format + DoH h2/h3)
+    2️⃣ <b>You need a domain</b>, e.g. <code>example.com</code>. Buy it anywhere — no ICP filing, no certificate.
 
-    ⚠️ The host holding the A record must not be a subdomain of the host holding the NS record.
+    3️⃣ <b>Add two records in your DNS provider's panel</b> (the only manual step; replace the IP below with your server's public IP):
+    <pre>Type   Host                 Value
+    A      a.example.com       203.0.113.10
+    NS     t.example.com       a.example.com</pre>
+
+    4️⃣ <b>What those two records mean</b>: nobody knows <code>t.example.com</code> by default. When someone asks for it, DNS follows the NS record to ask <code>a.example.com</code> — that is, your server. So your server must serve <b>UDP 53</b> to answer those questions.
+
+    5️⃣ <b>What happens when the client connects</b>: the client <b>never connects to your IP</b>. It asks <code>1.1.1.1</code> (or Aliyun / Tencent DoH): what is the TXT record of <code>xxxxx.t.example.com</code>? The resolver has no such record, follows the NS record to your server, and your server slips the data into the answer. So the client only needs to be able to resolve DNS, and your server IP is never exposed.
+
+    6️⃣ <b>Two common misconfigurations</b>:
+    • The NS of <code>t.example.com</code> <b>must point to your own machine</b>, not to Cloudflare / your registrar's NS — they do not speak this protocol, they only answer empty, which shows up as "connects but 0 speed".
+    • The host holding the A record must not be a subdomain of the host holding the NS record (<code>a</code> cannot live under <code>t</code>).
+
+    7️⃣ <b>Other prerequisites</b>: 53/udp reachable on the server (firewall / security group); only <b>1</b> XDNS node per public IP; client <b>MTU 130</b> recommended (panels commonly use 77), <b>TTI 200</b>; core version <b>≥ 26.10.21</b>.
+
     ⚠️ This tool will not register a domain, will not modify NS/A records, and will not stop services occupying port 53.
 
-    📋 Tap "Start Setup" and enter your domain.
+    📋 Tap "Start Setup" and enter your domain (e.g. <code>t.example.com</code>).
   xdns_begin_btn: "Start Setup"
-  xdns_domain_prompt: "Enter your domain, e.g. t.example.com"
+  xdns_domain_prompt: "Enter the subdomain you will delegate to this host, e.g. t.example.com (its NS record must point to your server)."
   xdns_domain_invalid: "❌ Invalid domain: %{0}"
   xdns_resolver_title: "✅ Domain accepted: <b>%{0}</b>\n\nSelect a resolver (client → public resolver):"
   xdns_resolver_udp: "UDP 1.1.1.1"
   xdns_resolver_doh2: "DoH h2"
   xdns_resolver_doh3: "DoH h3"
+  xdns_resolver_doh_ali: "Aliyun DoH (China)"
+  xdns_resolver_doh_pub: "Tencent DoH (China)"
+  xdns_warn_domestic_doh: "⚠️ A China-based resolver (Aliyun / Tencent DoH) buys you reachability behind the firewall, at the price of seeing every query name you make — which is the tunnel's content, sliced up — and it may rate-limit high-frequency random subdomains."
+  xdns_multi_domain_hint: "Multiple are supported: up to %{0}, separated by commas (e.g. t.example.com, t2.example.org); if one domain gets blocked the others still work."
   xdns_progress: "⏳ Generating XDNS node (%{0})..."
   xdns_done: "✅ <b>XDNS node created</b>\n\n🌐 Domain: <b>%{0}</b>\n🔎 Resolver: <b>%{1}</b>\n\n🔗 <code>%{2}</code>"
   xdns_config_file: "📁 Config file: %{0}"
   xdns_client_hint: "💡 Client MTU 130 recommended (panels commonly use 77), TTI 200."
-  xdns_warn_ns: "⚠️ No NS/A record pointing to this server's public IP was detected (non-blocking). Confirm the A record points to this host and the NS record is delegated to that A record host; the A record host must not be a subdomain of the NS record host."
+  xdns_warn_ns: "⚠️ This tool does not check your NS/A records. Verify yourself: the A record of a.example.com points at this host, and the NS record of t.example.com points at a.example.com. The host holding the A record must not be a subdomain of the host holding the NS record. A mistake here looks like 'it connects but moves 0 bytes'."
   xdns_warn_security: "⚠️ Security notice: the stable release does not yet include fix #7507 (unauthenticated malformed UDP queries can crash the process), so a publicly exposed UDP 53 carries a crash risk (non-blocking). This warning is removed by the code once the fix ships in a stable release."
   xdns_fail: "❌ Generation failed: %{0}"
   xdns_port_busy: "❌ UDP 53 is already in use. Common owners: systemd-resolved / AdGuard Home / dnsmasq. This tool will not stop those services automatically; free the port and retry."

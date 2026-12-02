@@ -13,6 +13,7 @@ use crate::core::xray::config::ConfigManager;
 use crate::core::xray::routing::{
     CustomAddOutcome, RoutingManager, match_custom_direct, matches_builtin_direct,
 };
+use crate::core::xray::xdns::{XdnsResolver, split_xdns_domains};
 use crate::core::xray::xdrive::{
     ONEDRIVE_DEFAULT_CLIENT_ID, ONEDRIVE_DEFAULT_CLIENT_SECRET, XdriveConfig,
 };
@@ -1769,13 +1770,20 @@ async fn handle_xdns_domain_input(
 
     // 校验复用 ACME 的 `validate_domain`：XDNS 节点名最终要写成 DNS 记录，
     // 与证书路径对「什么算合法域名」必须同一口径，否则会出现「XDNS 接受、后续流程拒绝」。
-    let domain = match AcmeManager::validate_domain(trimmed) {
-        Ok(domain) => domain,
+    // 多域名：分隔/去重/个数上限由 `split_xdns_domains` 负责，逐项再过一遍 `validate_domain`，
+    // 保证「XDNS 接受」与「后续流程接受」永远是同一个集合。
+    let domains = match split_xdns_domains(trimmed).and_then(|domains| {
+        domains
+            .into_iter()
+            .map(|domain| AcmeManager::validate_domain(&domain).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<String>, String>>()
+    }) {
+        Ok(domains) => domains,
         Err(e) => {
             send_plain(
                 adapter,
                 target,
-                t!("xray.xdns_domain_invalid", "0" => e.to_string()).to_string(),
+                t!("xray.xdns_domain_invalid", "0" => e).to_string(),
             )
             .await?;
             // 非法输入不推进、不清状态：用户原地重输一次即可，不必重进菜单
@@ -1784,50 +1792,50 @@ async fn handle_xdns_domain_input(
     };
 
     // 状态在本次输入期间被其它路径改掉（并发消息 / 回调抢先消费）时不发按钮：
-    // 发了按钮就等于承诺「下一步会生成节点」，而状态已经不是解析器选择态了
+    // 发了按钮就等于承诺「下一步会生成节点」，而状态已经不是解析器选择态了。
+    // 多域名以逗号拼接存放（`DomainInputState.domain` 仍是 `Option<String>`），
+    // 生成时由 `split_xdns_domains` 再解析回 `Vec`。
     if !state
         .transition_domain_input(
             target_str,
             DomainInputStep::AwaitDomain,
             DomainInputStep::AwaitXdnsResolver,
-            Some(domain.clone()),
+            Some(domains.join(",")),
         )
         .await
     {
         return Ok(MessageAction::Handled);
     }
 
+    // 解析器按钮全由 `XdnsResolver::ALL` 生成：新增预设只改 core，这里不动。
+    // 每行 3 个 → 第一行 UDP/DoH h2/DoH h3，第二行两个国内 DoH。
+    let mut buttons: Vec<Vec<InlineButton>> = XdnsResolver::ALL
+        .chunks(3)
+        .map(|row| {
+            row.iter()
+                .map(|resolver| InlineButton {
+                    text: t!(resolver.i18n_key()).to_string(),
+                    data: format!("u_xdns_resolver:{}", resolver.code()),
+                })
+                .collect()
+        })
+        .collect();
+
+    // 返回按钮必须留在这一屏：只给解析器按钮的话，用户一旦
+    // 不想继续就只能干等超时。走 u_xdns_cancel 而不是直接跳 KCP 菜单，
+    // 是为了顺手清掉会话——否则「返回」之后用户再发消息会被
+    // AwaitXdnsResolver 静默吞掉，直到 120 秒超时才恢复。
+    buttons.push(vec![InlineButton {
+        text: t!("menu.back").to_string(),
+        data: "u_xdns_cancel".to_string(),
+    }]);
+
     adapter
         .send_message(
             target,
             MessageContent {
-                text: t!("xray.xdns_resolver_title", "0" => domain).to_string(),
-                markup: Some(Markup {
-                    buttons: vec![
-                        vec![
-                            InlineButton {
-                                text: t!("xray.xdns_resolver_udp").to_string(),
-                                data: "u_xdns_resolver:udp".to_string(),
-                            },
-                            InlineButton {
-                                text: t!("xray.xdns_resolver_doh2").to_string(),
-                                data: "u_xdns_resolver:doh2".to_string(),
-                            },
-                            InlineButton {
-                                text: t!("xray.xdns_resolver_doh3").to_string(),
-                                data: "u_xdns_resolver:doh3".to_string(),
-                            },
-                        ],
-                        // 返回按钮必须留在这一屏：只给三个解析器按钮的话，用户一旦
-                        // 不想继续就只能干等超时。走 u_xdns_cancel 而不是直接跳 KCP 菜单，
-                        // 是为了顺手清掉会话——否则「返回」之后用户再发消息会被
-                        // AwaitXdnsResolver 静默吞掉，直到 120 秒超时才恢复。
-                        vec![InlineButton {
-                            text: t!("menu.back").to_string(),
-                            data: "u_xdns_cancel".to_string(),
-                        }],
-                    ],
-                }),
+                text: t!("xray.xdns_resolver_title", "0" => domains.join(", ")).to_string(),
+                markup: Some(Markup { buttons }),
             },
         )
         .await?;
@@ -2217,6 +2225,8 @@ mod tests {
         messages: Arc<Mutex<Vec<String>>>,
         button_data: Arc<Mutex<Vec<String>>>,
         button_text: Arc<Mutex<Vec<String>>>,
+        /// 按行保留按钮 data：排布（每行几个）本身也是契约，扁平列表断言不出来。
+        button_rows: Arc<Mutex<Vec<Vec<String>>>>,
     }
 
     impl RecordingAdapter {
@@ -2225,6 +2235,7 @@ mod tests {
                 messages: Arc::new(Mutex::new(Vec::new())),
                 button_data: Arc::new(Mutex::new(Vec::new())),
                 button_text: Arc::new(Mutex::new(Vec::new())),
+                button_rows: Arc::new(Mutex::new(Vec::new())),
             }
         }
         fn last_text(&self) -> String {
@@ -2248,6 +2259,12 @@ mod tests {
             content: MessageContent,
         ) -> Result<MessageId> {
             if let Some(markup) = &content.markup {
+                self.button_rows.lock().unwrap().extend(
+                    markup
+                        .buttons
+                        .iter()
+                        .map(|row| row.iter().map(|b| b.data.clone()).collect::<Vec<String>>()),
+                );
                 for row in &markup.buttons {
                     for button in row {
                         self.button_data.lock().unwrap().push(button.data.clone());
@@ -2852,7 +2869,7 @@ mod tests {
         assert_eq!(before, after, "自检不得改动 {base}");
     }
 
-    /// XDNS 来源收到合法域名：只推进到「解析器选择」并给出三个解析器按钮。
+    /// XDNS 来源收到合法域名：只推进到「解析器选择」并给出解析器按钮。
     ///
     /// 关键断言是【不产出 `DomainReady`】：那是证书部署信号，一旦产出，dispatch 会把
     /// 用户的自有域名当成待签发证书的域名送进 ACME。
@@ -2874,20 +2891,131 @@ mod tests {
         assert!(matches!(action, MessageAction::Handled));
         assert_eq!(state.snapshot(), DomainInputStep::AwaitXdnsResolver);
         assert_eq!(state.stored_domain(), Some("t.example.com".to_string()));
-        assert_eq!(
-            *adapter.button_data.lock().unwrap(),
-            vec![
-                "u_xdns_resolver:udp".to_string(),
-                "u_xdns_resolver:doh2".to_string(),
-                "u_xdns_resolver:doh3".to_string(),
-                // 返回按钮回 KCP 菜单，并且必须走 cancel（顺手清会话）
-                "u_xdns_cancel".to_string(),
-            ]
-        );
+
+        // 按钮一律由 `XdnsResolver::ALL` 生成：数量/顺序/data 都必须与预设闭环。
+        let mut expected: Vec<String> = XdnsResolver::ALL
+            .iter()
+            .map(|resolver| format!("u_xdns_resolver:{}", resolver.code()))
+            .collect();
+        // 返回按钮回 KCP 菜单，并且必须走 cancel（顺手清会话）。
+        expected.push("u_xdns_cancel".to_string());
+        assert_eq!(*adapter.button_data.lock().unwrap(), expected);
+
         assert!(
             adapter.last_text().contains("t.example.com"),
             "解析器选择文案必须回显域名: {}",
             adapter.last_text()
+        );
+    }
+
+    /// 5 个预设排成 3 行：3 + 2，返回按钮单独占最后一行。
+    ///
+    /// 行数本身是契约——全挤到一行在窄屏客户端上会被截断，导致国内 DoH 点不到。
+    #[tokio::test]
+    async fn xdns_resolver_buttons_layout_is_three_rows() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        handle_message(&adapter, &target, Some("t.example.com"), false, &state)
+            .await
+            .unwrap();
+
+        let rows = adapter.button_rows.lock().unwrap().clone();
+        assert_eq!(rows.len(), 3, "3+2+返回 共三行: {rows:?}");
+        assert_eq!(
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            vec![3, 2, 1],
+            "行内按钮数: {rows:?}"
+        );
+        assert_eq!(rows[0][0], "u_xdns_resolver:udp");
+        assert_eq!(rows[0][1], "u_xdns_resolver:doh2");
+        assert_eq!(rows[0][2], "u_xdns_resolver:doh3");
+        assert_eq!(rows[1][0], "u_xdns_resolver:doh_ali");
+        assert_eq!(rows[1][1], "u_xdns_resolver:doh_pub");
+        assert_eq!(rows[2][0], "u_xdns_cancel");
+
+        // 标签走 `t!(resolver.i18n_key())`：必须真的翻译出来，不能漏出原始 key。
+        let texts = adapter.button_text.lock().unwrap().clone();
+        assert_eq!(texts[3], t!("xray.xdns_resolver_doh_ali").to_string());
+        assert_eq!(texts[4], t!("xray.xdns_resolver_doh_pub").to_string());
+        assert!(
+            !texts.iter().any(|text| text.starts_with("xray.")),
+            "按钮标签漏出了原始 i18n key: {texts:?}"
+        );
+    }
+
+    /// 多域名：状态里存逗号串（`DomainInputState.domain` 仍是 `Option<String>`），
+    /// 文案回显 `a, b`。生成侧用 `split_xdns_domains` 再解析回来。
+    #[tokio::test]
+    async fn xdns_multi_domain_input_stores_comma_joined() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        let action = handle_message(
+            &adapter,
+            &target,
+            Some(" t.example.com, t2.example.org "),
+            false,
+            &state,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(action, MessageAction::Handled));
+        assert_eq!(state.snapshot(), DomainInputStep::AwaitXdnsResolver);
+        assert_eq!(
+            state.stored_domain(),
+            Some("t.example.com,t2.example.org".to_string()),
+            "多域名必须是去空格的逗号串，否则生成侧 split 会拿到脏数据"
+        );
+        assert!(
+            adapter
+                .last_text()
+                .contains("t.example.com, t2.example.org"),
+            "文案必须列出全部域名: {}",
+            adapter.last_text()
+        );
+        assert_eq!(
+            adapter.button_data.lock().unwrap().len(),
+            XdnsResolver::ALL.len() + 1,
+            "多域名不该改变按钮集合"
+        );
+    }
+
+    /// 超过 3 个域名：给提示、状态原地不动（仍 `AwaitDomain`），不弹解析器按钮。
+    #[tokio::test]
+    async fn xdns_too_many_domains_keeps_await_domain() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        let action = handle_message(
+            &adapter,
+            &target,
+            Some("a.com, b.com, c.org, d.net"),
+            false,
+            &state,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(action, MessageAction::Handled));
+        assert_eq!(state.snapshot(), DomainInputStep::AwaitDomain);
+        assert_eq!(state.stored_domain(), None, "被拦下的输入不得落进状态");
+        assert!(
+            adapter.button_data.lock().unwrap().is_empty(),
+            "被拦下时不得弹出解析器按钮"
+        );
+        assert_eq!(
+            adapter.last_text(),
+            t!(
+                "xray.xdns_domain_invalid",
+                "0" => split_xdns_domains("a.com, b.com, c.org, d.net").unwrap_err()
+            )
+            .to_string(),
+            "提示必须带上 split_xdns_domains 的具体原因"
         );
     }
 

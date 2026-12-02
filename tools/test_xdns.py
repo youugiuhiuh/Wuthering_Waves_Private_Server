@@ -33,9 +33,9 @@ def generate_config(masks):
     }
 
 
-# 规范 §6.1：domains/resolvers 为对象数组；§6.3：三种解析器预设
-DOMAIN = "t.example.com"
-DOMAINS = [{"names": [DOMAIN], "types": [16], "edns0": 1232}]
+# 规范 §6.1：domains/resolvers 为对象数组；§6.3：五种解析器预设
+# 多域名（26.11.9 实测通过）：一个 domains 条目的 names[] 可承载多个域名
+DOMAINS = [{"names": ["t.example.com", "t2.example.org"], "types": [16], "edns0": 1232}]
 
 RESOLVERS = {
     "udp": {"addrs": ["udp://1.1.1.1:53"]},
@@ -49,6 +49,17 @@ RESOLVERS = {
         "worker": 32,
         "tlsConfig": {"serverName": "dns.google", "alpn": ["h3"]},
         "quicConfig": {},
+    },
+    # 国内 DoH 只出 h2（h3 未实测）：无 alpn / 无 quicConfig
+    "doh_ali": {
+        "addrs": ["https://dns.alidns.com/dns-query"],
+        "worker": 32,
+        "tlsConfig": {"serverName": "dns.alidns.com"},
+    },
+    "doh_pub": {
+        "addrs": ["https://doh.pub/dns-query"],
+        "worker": 32,
+        "tlsConfig": {"serverName": "doh.pub"},
     },
 }
 

@@ -17,4 +17,4 @@ pub use installer::{RealityInstallOutcome, RealityInstaller, WarpInstaller};
 pub use kcp_mask::KcpMask;
 pub use port_allocator::PortAllocator;
 pub use warp::{WarpMode, WarpScope};
-pub use xdns::XdnsResolver;
+pub use xdns::{XdnsResolver, XdnsSpec, split_xdns_domains};
