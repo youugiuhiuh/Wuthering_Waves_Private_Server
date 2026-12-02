@@ -10,7 +10,9 @@ use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::types::{DomainFlowSource, DomainInputState, DomainInputStep, IpVersion};
 use crate::core::xray::installer::{RealityInstallOutcome, RealityInstaller};
 use crate::core::xray::routing::{RoutingManager, RuleDef};
-use crate::core::xray::xdns::{XdnsPreflightError, preflight_xdns};
+use crate::core::xray::xdns::{
+    XDNS_MAX_DOMAINS, XdnsPreflightError, XdnsSpec, preflight_xdns, split_xdns_domains,
+};
 use crate::core::xray::{ConfigManager, KcpMask, Proto, XdnsResolver};
 use crate::shared::handlers::message::provider_credential_guidance;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
@@ -172,6 +174,19 @@ pub(crate) fn xdns_preflight_error_text(e: &XdnsPreflightError) -> String {
     }
 }
 
+/// 生成前的非阻断提示：目前只有「国内 DoH」多一条。
+///
+/// 抽成纯函数是为了让「domestic 才多一条」可断言——国内解析器能看到全部 QNAME
+/// （= 整条隧道的内容分片），这句提示必须在预检之前发，否则用户可能先被预检的
+/// 阻断文案带走，压根没看到这个代价。
+pub(crate) fn xdns_pre_generation_warnings(spec: &XdnsSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if spec.resolver.is_domestic() {
+        warnings.push(t!("xray.xdns_warn_domestic_doh").into_owned());
+    }
+    warnings
+}
+
 /// `u_xdns_resolver:<code>` → 解析器。
 ///
 /// 非法码返回 `None`（回调静默忽略），绝不兜底成 UDP：猜错上游会让节点直接不可用。
@@ -187,7 +202,7 @@ pub(crate) fn xdns_resolver_from_callback(data: &str) -> Option<XdnsResolver> {
 pub(crate) fn xdns_ready_target(
     flow: Option<&DomainInputState>,
     data: &str,
-) -> Option<(String, XdnsResolver)> {
+) -> Option<(Vec<String>, XdnsResolver)> {
     let flow = flow?;
     // 既要是 XDNS 的会话，也要已经走到「选解析器」这一步，否则会消费掉别的
     // 流程（或本流程更早步骤）的输入。
@@ -195,7 +210,9 @@ pub(crate) fn xdns_ready_target(
         return None;
     }
     let resolver = xdns_resolver_from_callback(data)?;
-    flow.domain.clone().map(|domain| (domain, resolver))
+    // 多域名以逗号拼存在 `domain` 里；解析失败按前置条件不成立处理（静默）。
+    let domains = split_xdns_domains(flow.domain.as_deref()?).ok()?;
+    Some((domains, resolver))
 }
 
 /// 生成单个 XDNS 节点（规范 §5.3 / §7）。
@@ -203,7 +220,7 @@ pub(crate) fn xdns_ready_target(
 /// 预检任一阻断项失败时只发提示并返回 `Ok(())`：**不写配置文件、不 reload**，
 /// 避免在 53 不可用的情况下留下半成品入站。
 pub async fn run_standalone_xdns(
-    domain: String,
+    domains: Vec<String>,
     resolver: XdnsResolver,
     adapter: Arc<dyn BotAdapter>,
     target: TargetId,
@@ -221,11 +238,43 @@ pub async fn run_standalone_xdns(
         }
     };
 
+    // alphabet 保持 `XdnsSpec::new` 的默认 `None`（base32）：上游 #7457 还没进正式版，
+    // 正式版核心会静默忽略该字段，两端版本不一致就是完全不通。等发版后再接线。
+    let spec = XdnsSpec::new(domains, resolver);
+
+    // 上游 JSON 层不校验域名/类型，写盘前自己拦一道：拦下来就一个字节都不写。
+    if let Err(e) = spec.validate() {
+        let _ = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: t!("xray.xdns_fail", "0" => e).into_owned(),
+                    markup: None,
+                },
+            )
+            .await;
+        log::warn!("XDNS 参数校验未通过，已放弃生成: {e}");
+        return Ok(());
+    }
+
+    // 国内 DoH 的代价提示要在预检之前发（见 `xdns_pre_generation_warnings`）。
+    for warn in xdns_pre_generation_warnings(&spec) {
+        let _ = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: warn,
+                    markup: None,
+                },
+            )
+            .await;
+    }
+
     let _ = adapter
         .send_message(
             &target,
             MessageContent {
-                text: t!("xray.xdns_progress", "0" => resolver.label()).into_owned(),
+                text: t!("xray.xdns_progress", "0" => spec.resolver.label()).into_owned(),
                 markup: None,
             },
         )
@@ -261,7 +310,7 @@ pub async fn run_standalone_xdns(
             .await;
     }
 
-    match ConfigManager::create_xdns_node(&domain, &resolver, ip_version).await {
+    match ConfigManager::create_xdns_node(&spec, ip_version).await {
         Ok(result) => {
             // 链接含节点密钥，随结果消息一起到期删除。
             let mut message_ids: Vec<String> = Vec::new();
@@ -269,8 +318,8 @@ pub async fn run_standalone_xdns(
 
             let mut text = t!(
                 "xray.xdns_done",
-                "0" => domain.as_str(),
-                "1" => resolver.label(),
+                "0" => spec.domains.join(", "),
+                "1" => spec.resolver.label(),
                 "2" => link.as_str()
             )
             .into_owned();
@@ -2793,15 +2842,16 @@ async fn handle_xdns_begin(event: &CallbackEvent, state: &AppState) -> HandlerRe
             std::time::Instant::now(),
         )
         .await;
+    // 域名提示 + 多域名提示拼成一条：个数上限只由 `XDNS_MAX_DOMAINS` 决定，
+    // 文案里不写死数字，改常量就不用改三份 yml。
+    let text = format!(
+        "{}\n{}",
+        t!("xray.xdns_domain_prompt"),
+        t!("xray.xdns_multi_domain_hint", "0" => XDNS_MAX_DOMAINS.to_string())
+    );
     event
         .adapter
-        .send_message(
-            &event.target,
-            MessageContent {
-                text: t!("xray.xdns_domain_prompt").into_owned(),
-                markup: None,
-            },
-        )
+        .send_message(&event.target, MessageContent { text, markup: None })
         .await?;
     Ok(HandlerAction::Done)
 }
@@ -2813,7 +2863,7 @@ async fn handle_xdns_resolver(
 ) -> HandlerResult {
     let flow = state.domain_input_snapshot(&event.target.0).await;
     // 先判定再消费：非法回调码不该把用户已经输好的域名状态弄丢。
-    let Some((domain, resolver)) = xdns_ready_target(flow.as_ref(), data) else {
+    let Some((domains, resolver)) = xdns_ready_target(flow.as_ref(), data) else {
         return Ok(HandlerAction::Done);
     };
     state.take_domain_input(&event.target.0).await;
@@ -2821,7 +2871,7 @@ async fn handle_xdns_resolver(
     let adapter = event.adapter.clone();
     let target = event.target.clone();
     tokio::spawn(async move {
-        if let Err(e) = run_standalone_xdns(domain, resolver, adapter, target).await {
+        if let Err(e) = run_standalone_xdns(domains, resolver, adapter, target).await {
             log::error!("run_standalone_xdns failed: {}", e);
         }
     });
@@ -4771,6 +4821,8 @@ mod tests {
             .expect("必须建立域名输入会话");
         assert_eq!(flow.source, DomainFlowSource::Xdns);
         assert_eq!(flow.step, DomainInputStep::AwaitDomain);
+        // 提示 = 域名提示 + 多域名提示（个数上限由 `XDNS_MAX_DOMAINS` 决定，
+        // 不写死在 yml 里，改常量不用改三份文案）。
         assert_eq!(
             adapter
                 .sent
@@ -4779,7 +4831,11 @@ mod tests {
                 .last()
                 .cloned()
                 .unwrap_or_default(),
-            t!("xray.xdns_domain_prompt").into_owned()
+            format!(
+                "{}\n{}",
+                t!("xray.xdns_domain_prompt"),
+                t!("xray.xdns_multi_domain_hint", "0" => XDNS_MAX_DOMAINS.to_string())
+            )
         );
     }
 
@@ -4902,8 +4958,8 @@ mod tests {
         }
     }
 
-    /// 「选解析器」回调的启动判定：四类不该启动的输入都必须是 `None`，
-    /// 只有「XDNS 会话 + AwaitXdnsResolver + 已存域名 + 合法码」才启动。
+    /// 「选解析器」回调的启动判定：该启动的只有「XDNS 会话 + AwaitXdnsResolver +
+    /// 已存域名串 + 合法码」这一种组合，其余全是 `None`。
     ///
     /// 这里刻意不跑 `handle_xdns_resolver`：真实路径会 spawn 生成流程，
     /// 在装有核心的机器上会真的写盘 + reload。
@@ -4913,11 +4969,11 @@ mod tests {
 
         assert_eq!(
             xdns_ready_target(Some(&awaiting), "u_xdns_resolver:udp"),
-            Some(("t.example.com".to_string(), XdnsResolver::Udp))
+            Some((vec!["t.example.com".to_string()], XdnsResolver::Udp))
         );
         assert_eq!(
             xdns_ready_target(Some(&awaiting), "u_xdns_resolver:doh2"),
-            Some(("t.example.com".to_string(), XdnsResolver::Doh2))
+            Some((vec!["t.example.com".to_string()], XdnsResolver::Doh2))
         );
 
         // 码非法：不启动，也不该丢状态。
@@ -4940,6 +4996,86 @@ mod tests {
         assert_eq!(xdns_ready_target(Some(&other), "u_xdns_resolver:udp"), None);
         // 没有会话。
         assert_eq!(xdns_ready_target(None, "u_xdns_resolver:udp"), None);
+    }
+
+    /// 多域名：状态里的逗号串必须被解析回 `Vec`，顺序保持；坏格式静默返回 `None`。
+    #[test]
+    fn test_xdns_ready_target_parses_domain_list() {
+        let multi = xdns_state(
+            DomainInputStep::AwaitXdnsResolver,
+            Some("t.example.com,t2.example.org"),
+        );
+        assert_eq!(
+            xdns_ready_target(Some(&multi), "u_xdns_resolver:doh_ali"),
+            Some((
+                vec!["t.example.com".to_string(), "t2.example.org".to_string()],
+                XdnsResolver::DohAli
+            ))
+        );
+
+        // handler 存的是逗号串，但 split 也吃空白分隔（用户手输时可能带空格）。
+        let spaced = xdns_state(
+            DomainInputStep::AwaitXdnsResolver,
+            Some("t.example.com t2.example.org"),
+        );
+        assert_eq!(
+            xdns_ready_target(Some(&spaced), "u_xdns_resolver:doh_pub")
+                .expect("空白分隔也要能解析")
+                .0,
+            vec!["t.example.com".to_string(), "t2.example.org".to_string()]
+        );
+
+        // 坏格式（带 scheme / 超 3 个 / 空串）：前置条件不成立，静默 None。
+        for bad in [
+            "http://x/y",
+            "a.com,b.com,c.org,d.net",
+            "",
+            "   ",
+            "localhost",
+        ] {
+            let flow = xdns_state(DomainInputStep::AwaitXdnsResolver, Some(bad));
+            assert_eq!(
+                xdns_ready_target(Some(&flow), "u_xdns_resolver:udp"),
+                None,
+                "坏域名串 {bad:?} 必须静默拒绝"
+            );
+        }
+    }
+
+    /// 生成前的非阻断提示：只有国内 DoH 多一条（解析器能看到全部 QNAME）。
+    ///
+    /// 断言纯函数即可：真跑 `run_standalone_xdns` 会写配置并 reload 核心。
+    #[test]
+    fn test_xdns_pre_generation_warnings_domestic_only() {
+        let domestic: Vec<String> = XdnsResolver::ALL
+            .iter()
+            .filter(|resolver| resolver.is_domestic())
+            .map(|resolver| {
+                let spec = XdnsSpec::new(vec!["t.example.com".to_string()], *resolver);
+                assert_eq!(
+                    xdns_pre_generation_warnings(&spec),
+                    vec![t!("xray.xdns_warn_domestic_doh").into_owned()],
+                    "{resolver:?} 是国内解析器，必须多一条警告"
+                );
+                resolver.code().to_string()
+            })
+            .collect();
+        assert_eq!(domestic, vec!["doh_ali", "doh_pub"]);
+
+        for resolver in XdnsResolver::ALL.iter().filter(|r| !r.is_domestic()) {
+            let spec = XdnsSpec::new(vec!["t.example.com".to_string()], *resolver);
+            assert!(
+                xdns_pre_generation_warnings(&spec).is_empty(),
+                "{resolver:?} 不该有多余警告"
+            );
+        }
+
+        // 多域名不影响这条判定的条数（只看解析器）。
+        let spec = XdnsSpec::new(
+            vec!["t.example.com".to_string(), "t2.example.org".to_string()],
+            XdnsResolver::DohPub,
+        );
+        assert_eq!(xdns_pre_generation_warnings(&spec).len(), 1);
     }
 
     /// 未知 `u_xdns_*` 前缀不得 panic 也不得被当成合法动作（路由落到兜底）。
