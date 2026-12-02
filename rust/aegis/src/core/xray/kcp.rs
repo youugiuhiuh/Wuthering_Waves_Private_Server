@@ -330,32 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn test_kcp_finalmask_xdns() {
-        let config = ConfigManager::build_kcp_inbound(
-            "test",
-            9999,
-            "550e8400-e29b-41d4-a716-446655440000",
-            "test@test",
-            IpVersion::IPv4,
-            &[KcpMask::Xdns {
-                domains: vec!["example.com".into()],
-                resolvers: vec!["example.com+udp://8.8.8.8:53".into()],
-            }],
-            TEST_DECRYPTION,
-        );
-        assert_finalmask(
-            &config,
-            json!({
-                "type": "xdns",
-                "settings": {
-                    "domains": ["example.com"],
-                    "resolvers": ["example.com+udp://8.8.8.8:53"],
-                },
-            }),
-        );
-    }
-
-    #[test]
     fn test_kcp_finalmask_xicmp() {
         for (_variant, dgram, ips) in [
             ("dgram+ips", true, &["1.2.3.4", "5.6.7.8"] as &[&str]),

@@ -15,10 +15,6 @@ pub enum KcpMask {
     Sudoku {
         password: String,
     },
-    Xdns {
-        domains: Vec<String>,
-        resolvers: Vec<String>,
-    },
     Xicmp {
         dgram: bool,
         ips: Vec<String>,
@@ -45,7 +41,6 @@ impl KcpMask {
             KcpMask::Noise => "noise",
             KcpMask::Salamander { .. } => "salamander",
             KcpMask::Sudoku { .. } => "sudoku",
-            KcpMask::Xdns { .. } => "xdns",
             KcpMask::Xicmp { .. } => "xicmp",
             KcpMask::Realm { .. } => "realm",
         }
@@ -72,7 +67,6 @@ impl KcpMask {
             KcpMask::Noise => "📊 Noise",
             KcpMask::Salamander { .. } => "🦎 Salamander",
             KcpMask::Sudoku { .. } => "🔢 Sudoku",
-            KcpMask::Xdns { .. } => "📡 XDNS 扩展DNS",
             KcpMask::Xicmp { .. } => "💓 XICMP",
             KcpMask::Realm { .. } => "🕳️ Realm",
         }
@@ -107,9 +101,6 @@ impl KcpMask {
             KcpMask::Sudoku { .. } => {
                 "数独混淆算法。基于密码派生的混淆，包含ASCII混淆和随机填充，混淆强度高于Salamander，性能开销略大"
             }
-            KcpMask::Xdns { .. } => {
-                "扩展DNS伪装。支持AAAA/A记录类型，自定义域名列表和DNS解析器，提供比HeaderDns更灵活的DNS流量模拟。适合需要精确控制DNS伪装行为的场景"
-            }
             KcpMask::Xicmp { .. } => {
                 "ICMP数据包伪装。将数据包封装为ICMP回显请求/应答格式。适合仅允许ping流量通过的极端限制网络。支持dgram模式和multi-ips"
             }
@@ -138,7 +129,6 @@ impl KcpMask {
             KcpMask::Noise => "随机噪声填充，抗流量分析",
             KcpMask::Salamander { .. } => "蝾螈混淆+可选packetSize",
             KcpMask::Sudoku { .. } => "数独混淆算法，强度更高",
-            KcpMask::Xdns { .. } => "扩展DNS，AAAA/A记录支持",
             KcpMask::Xicmp { .. } => "ICMP伪装，dgram模式支持",
             KcpMask::Realm { .. } => "UDP打洞，STUN服务器",
         }
@@ -148,7 +138,7 @@ impl KcpMask {
         match self {
             KcpMask::MkcpLegacy { .. } => "enc",
             KcpMask::Noise | KcpMask::Salamander { .. } | KcpMask::Sudoku { .. } => "obf",
-            KcpMask::Xdns { .. } | KcpMask::Xicmp { .. } | KcpMask::Realm { .. } => "ext",
+            KcpMask::Xicmp { .. } | KcpMask::Realm { .. } => "ext",
         }
     }
 
@@ -182,7 +172,6 @@ impl KcpMask {
             KcpMask::Noise => "no",
             KcpMask::Salamander { .. } => "sa",
             KcpMask::Sudoku { .. } => "su",
-            KcpMask::Xdns { .. } => "xd",
             KcpMask::Xicmp { .. } => "xi",
             KcpMask::Realm { .. } => "rl",
         }
@@ -230,10 +219,6 @@ impl KcpMask {
             "su" => Some(KcpMask::Sudoku {
                 password: generate_aes_password(),
             }),
-            "xd" => Some(KcpMask::Xdns {
-                domains: vec!["www.baidu.com".into()],
-                resolvers: vec!["www.baidu.com+udp://1.1.1.1:53".into()],
-            }),
             "xi" => Some(KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![],
@@ -279,9 +264,6 @@ impl KcpMask {
             }
             KcpMask::Sudoku { password } => {
                 json!({"type": "sudoku", "settings": { "password": password }})
-            }
-            KcpMask::Xdns { domains, resolvers } => {
-                json!({"type": "xdns", "settings": { "domains": domains, "resolvers": resolvers }})
             }
             KcpMask::Xicmp { dgram, ips } => {
                 if *dgram || !ips.is_empty() {
@@ -338,10 +320,6 @@ impl KcpMask {
             KcpMask::Sudoku {
                 password: String::new(),
             },
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![],
-            },
             KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![],
@@ -388,14 +366,7 @@ impl KcpMask {
     }
 
     pub fn is_transport_replacement(&self) -> bool {
-        matches!(
-            self,
-            KcpMask::Xdns { .. } | KcpMask::Xicmp { .. } | KcpMask::Realm { .. }
-        )
-    }
-
-    pub fn is_xdns(&self) -> bool {
-        matches!(self, KcpMask::Xdns { .. })
+        matches!(self, KcpMask::Xicmp { .. } | KcpMask::Realm { .. })
     }
 
     pub fn is_xicmp(&self) -> bool {
@@ -426,7 +397,6 @@ impl KcpMask {
             KcpMask::Salamander { .. } => Some(8),
             KcpMask::Noise => None,
             KcpMask::Sudoku { .. } => None,
-            KcpMask::Xdns { .. } => None,
             KcpMask::Xicmp { .. } => None,
             KcpMask::Realm { .. } => None,
         }
@@ -449,7 +419,6 @@ impl KcpMask {
             KcpMask::MkcpLegacy { .. } => 20,
             KcpMask::Salamander { .. } => 30,
             KcpMask::Noise => 40,
-            KcpMask::Xdns { .. } => 50,
             KcpMask::Xicmp { .. } => 60,
             KcpMask::Realm { .. } => 70,
         }
@@ -464,9 +433,7 @@ impl KcpMask {
     pub fn is_compatible_with(&self, existing: &[KcpMask]) -> Result<(), String> {
         if self.is_transport_replacement() && existing.iter().any(|m| m.is_transport_replacement())
         {
-            let name = if self.is_xdns() {
-                "XDNS"
-            } else if matches!(self, KcpMask::Xicmp { .. }) {
+            let name = if matches!(self, KcpMask::Xicmp { .. }) {
                 "XICMP"
             } else {
                 "Realm"
@@ -510,16 +477,9 @@ impl KcpMask {
         if masks.is_empty() {
             return Err("请至少选择1层遮罩".to_string());
         }
-        let has_xdns = masks.iter().any(|m| m.is_xdns());
         let has_xicmp = masks.iter().any(|m| matches!(m, KcpMask::Xicmp { .. }));
         let has_realm = masks.iter().any(|m| matches!(m, KcpMask::Realm { .. }));
 
-        if has_xdns && has_xicmp {
-            return Err("XDNS和XICMP不能同时使用".to_string());
-        }
-        if has_xdns && has_realm {
-            return Err("XDNS和Realm不能同时使用".to_string());
-        }
         if has_xicmp && has_realm {
             return Err("XICMP和Realm不能同时使用".to_string());
         }
@@ -625,21 +585,6 @@ mod tests {
     }
 
     #[test]
-    fn test_xdns_new_format() {
-        let json = KcpMask::Xdns {
-            domains: vec!["example.com:aaaa".into()],
-            resolvers: vec!["example.com:aaaa+udp://1.1.1.1:53".into()],
-        }
-        .as_json();
-        assert_eq!(json["type"], "xdns");
-        assert_eq!(json["settings"]["domains"][0], "example.com:aaaa");
-        assert_eq!(
-            json["settings"]["resolvers"][0],
-            "example.com:aaaa+udp://1.1.1.1:53"
-        );
-    }
-
-    #[test]
     fn test_xicmp_new_format() {
         let json = KcpMask::Xicmp {
             dgram: false,
@@ -701,14 +646,6 @@ mod tests {
             "🌐 mKCP + DNS伪装"
         );
         assert_eq!(KcpMask::Noise.display_name(), "📊 Noise");
-        assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .display_name(),
-            "📡 XDNS 扩展DNS"
-        );
         assert_eq!(
             KcpMask::Xicmp {
                 dgram: false,
@@ -810,14 +747,6 @@ mod tests {
             "su"
         );
         assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .code(),
-            "xd"
-        );
-        assert_eq!(
             KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![]
@@ -866,10 +795,7 @@ mod tests {
             KcpMask::from_code("su"),
             Some(KcpMask::Sudoku { .. })
         ));
-        assert!(matches!(
-            KcpMask::from_code("xd"),
-            Some(KcpMask::Xdns { .. })
-        ));
+        assert!(KcpMask::from_code("xd").is_none());
         assert!(
             matches!(KcpMask::from_code("xi"), Some(KcpMask::Xicmp { dgram: false, ips } ) if ips.is_empty())
         );
@@ -891,14 +817,6 @@ mod tests {
         ));
         let mask = KcpMask::from_code("sa").unwrap();
         assert!(matches!(mask, KcpMask::Salamander { password: p, .. } if !p.is_empty()));
-    }
-
-    #[test]
-    fn test_xdns_from_code_new_resolver_format() {
-        let mask = KcpMask::from_code("xd").unwrap();
-        assert!(
-            matches!(mask, KcpMask::Xdns { domains, resolvers } if domains == vec!["www.baidu.com"] && resolvers == vec!["www.baidu.com+udp://1.1.1.1:53"])
-        );
     }
 
     #[test]
@@ -936,14 +854,6 @@ mod tests {
             "obf"
         );
         assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .category_code(),
-            "ext"
-        );
-        assert_eq!(
             KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![]
@@ -972,14 +882,6 @@ mod tests {
             "🔐 加密层"
         );
         assert_eq!(KcpMask::Noise.category(), "🌀 混淆层");
-        assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .category(),
-            "⚡ 扩展层"
-        );
         assert_eq!(
             KcpMask::Realm {
                 url: "".into(),
@@ -1016,13 +918,6 @@ mod tests {
             .is_encryption()
         );
         assert!(!KcpMask::Noise.is_encryption());
-        assert!(
-            !KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .is_encryption()
-        );
     }
 
     #[test]
@@ -1045,13 +940,6 @@ mod tests {
 
     #[test]
     fn test_is_transport_replacement() {
-        assert!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .is_transport_replacement()
-        );
         assert!(
             KcpMask::Xicmp {
                 dgram: false,
@@ -1135,14 +1023,6 @@ mod tests {
             None
         );
         assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .header_size(),
-            None
-        );
-        assert_eq!(
             KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![]
@@ -1162,7 +1042,7 @@ mod tests {
 
     #[test]
     fn test_all_variants_length() {
-        assert_eq!(KcpMask::all_variants().len(), 14);
+        assert_eq!(KcpMask::all_variants().len(), 13);
     }
 
     #[test]
@@ -1172,7 +1052,7 @@ mod tests {
         let ext = KcpMask::variants_by_category("ext");
         assert_eq!(enc.len(), 8);
         assert_eq!(obf.len(), 3);
-        assert_eq!(ext.len(), 3);
+        assert_eq!(ext.len(), 2);
     }
 
     #[test]
@@ -1216,27 +1096,14 @@ mod tests {
 
     #[test]
     fn test_is_compatible_with_transport_replacement() {
-        let xdns = KcpMask::Xdns {
-            domains: vec![],
-            resolvers: vec![],
-        };
         let xicmp = KcpMask::Xicmp {
             dgram: false,
             ips: vec![],
         };
-        assert!(
-            xdns.is_compatible_with(std::slice::from_ref(&xicmp))
-                .is_err()
-        );
-
         let realm = KcpMask::Realm {
             url: "".into(),
             stun_servers: vec![],
         };
-        assert!(
-            xdns.is_compatible_with(std::slice::from_ref(&realm))
-                .is_err()
-        );
         assert!(xicmp.is_compatible_with(&[realm]).is_err());
     }
 
@@ -1260,41 +1127,11 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_stack_xdns_xicmp_conflict() {
+    fn test_canonical_order() {
         let masks = [
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![],
-            },
             KcpMask::Xicmp {
                 dgram: false,
                 ips: vec![],
-            },
-        ];
-        assert!(KcpMask::validate_stack(&masks).is_err());
-    }
-
-    #[test]
-    fn test_validate_stack_xdns_realm_conflict() {
-        let masks = [
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![],
-            },
-            KcpMask::Realm {
-                url: "".into(),
-                stun_servers: vec![],
-            },
-        ];
-        assert!(KcpMask::validate_stack(&masks).is_err());
-    }
-
-    #[test]
-    fn test_canonical_order() {
-        let masks = [
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![],
             },
             KcpMask::MkcpLegacy {
                 header: None,
@@ -1303,7 +1140,7 @@ mod tests {
         ];
         let ordered = KcpMask::canonical_order(&masks);
         assert!(matches!(&ordered[0], KcpMask::MkcpLegacy { .. }));
-        assert!(matches!(&ordered[1], KcpMask::Xdns { .. }));
+        assert!(matches!(&ordered[1], KcpMask::Xicmp { .. }));
     }
 
     #[test]
@@ -1367,14 +1204,6 @@ mod tests {
             }
             .type_str(),
             "sudoku"
-        );
-        assert_eq!(
-            KcpMask::Xdns {
-                domains: vec![],
-                resolvers: vec![]
-            }
-            .type_str(),
-            "xdns"
         );
         assert_eq!(
             KcpMask::Xicmp {

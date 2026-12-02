@@ -2010,14 +2010,13 @@ mod tests {
 
     #[test]
     fn test_kcp_mask_variants_count() {
-        assert_eq!(KcpMask::all_variants().len(), 14);
+        assert_eq!(KcpMask::all_variants().len(), 13);
     }
 
     #[test]
     fn test_kcp_mask_code_roundtrip() {
         let codes = [
-            "ml", "mla", "no", "sa", "su", "mld", "mlw", "mls", "mlu", "mldt", "mlg", "xd", "xi",
-            "rl",
+            "ml", "mla", "no", "sa", "su", "mld", "mlw", "mls", "mlu", "mldt", "mlg", "xi", "rl",
         ];
         for code in codes {
             let mask = KcpMask::from_code(code);
@@ -2144,7 +2143,7 @@ mod tests {
     #[test]
     fn test_kcp_mask_brief_all_variants() {
         let variants = KcpMask::all_variants();
-        assert_eq!(variants.len(), 14);
+        assert_eq!(variants.len(), 13);
         for m in &variants {
             let brief = m.brief();
             assert!(!brief.is_empty(), "brief should not be empty for {:?}", m);
