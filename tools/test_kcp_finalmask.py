@@ -48,9 +48,6 @@ MASKS = {
     "sudoku": [
         {"type": "sudoku", "settings": {"password": "test"}},
     ],
-    "xdns": [
-        {"type": "xdns", "settings": {"domains": ["example.com"], "resolvers": ["example.com+udp://8.8.8.8:53"]}},
-    ],
     "xicmp": [
         {"type": "xicmp", "settings": {"dgram": True, "ips": ["1.2.3.4", "5.6.7.8"]}},
         {"type": "xicmp"},

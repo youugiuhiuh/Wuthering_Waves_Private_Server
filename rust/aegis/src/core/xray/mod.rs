@@ -8,6 +8,7 @@ pub mod port_allocator;
 pub mod reality;
 pub mod routing;
 pub mod warp;
+pub mod xdns;
 pub mod xdrive;
 pub mod xhttp;
 
@@ -16,3 +17,4 @@ pub use installer::{RealityInstallOutcome, RealityInstaller, WarpInstaller};
 pub use kcp_mask::KcpMask;
 pub use port_allocator::PortAllocator;
 pub use warp::{WarpMode, WarpScope};
+pub use xdns::XdnsResolver;

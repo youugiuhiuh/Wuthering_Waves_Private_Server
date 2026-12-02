@@ -102,6 +102,12 @@ pub async fn handle_message(
                 )
                 .await;
             }
+            // XDNS 官方模式：输入的是用户自有域名（`t.example.com`），只做 DNS 名校验，
+            // 绝不进入证书签发路径。因此同样必须在这里提前 return——否则下面的 ACME
+            // `AwaitDomain` 分支会把该域名当成「要签发证书的域名」送进 ACME。
+            DomainFlowSource::Xdns => {
+                return handle_xdns_domain_input(adapter, target, text, state, target_str).await;
+            }
             DomainFlowSource::Standalone | DomainFlowSource::OneClick => {}
         }
 
@@ -391,6 +397,10 @@ pub async fn handle_message(
                     .await?;
                 return Ok(MessageAction::Handled);
             }
+            // XDNS 来源已在上方提前返回，此步只由 `u_xdns_resolver:*` 回调消费：
+            // 用户在解析器选择阶段又发了一条文本，既不该当成域名（域名已存好），
+            // 也不该落进下面的「定时消息」输入判定，直接忽略即可。
+            DomainInputStep::AwaitXdnsResolver => return Ok(MessageAction::Handled),
         }
     }
 
@@ -1717,6 +1727,114 @@ async fn handle_xdrive_wizard_input(
     Ok(MessageAction::Handled)
 }
 
+/// XDNS 官方模式的域名输入分支。
+///
+/// 单独成函数（而不是复用 ACME 的 `AwaitDomain` 分支）的理由与自定义放行一致：
+/// 这里接受的是「用户自有、已做 NS 委派」的域名，后续走 UDP 53 的 XDNS 节点生成，
+/// 与证书签发毫无关系。混在一起后，任何一次修改都得同时记住「这里还要判来源」，
+/// 而漏判的代价是把用户的域名真的送进 ACME 申请证书。
+///
+/// 本分支只推进 `AwaitDomain -> AwaitXdnsResolver`，绝不返回 `MessageAction::DomainReady`：
+/// 节点生成由 `u_xdns_resolver:*` 回调直接触发（规范 §5.1 步骤 4）。
+async fn handle_xdns_domain_input(
+    adapter: &dyn BotAdapter,
+    target: &TargetId,
+    text: Option<&str>,
+    state: &dyn MessageState,
+    target_str: &str,
+) -> anyhow::Result<MessageAction> {
+    // 120 秒沿用 ACME / 自定义放行的口径，三处引导文案承诺的时长必须一致
+    match state
+        .domain_timeout_status(target_str, Duration::from_secs(120))
+        .await
+    {
+        TimeoutStatus::Expired => {
+            state.take_domain_input(target_str).await;
+            send_plain(adapter, target, t!("xray.xdns_timeout").to_string()).await?;
+            return Ok(MessageAction::Handled);
+        }
+        TimeoutStatus::Active | TimeoutStatus::NotTracked => {}
+    }
+
+    // 非文本（例如用户回了张图）不消费这条消息，保持等待即可
+    let Some(input) = text else {
+        return Ok(MessageAction::Handled);
+    };
+
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        send_plain(adapter, target, t!("domain.input_empty").to_string()).await?;
+        return Ok(MessageAction::Handled);
+    }
+
+    // 校验复用 ACME 的 `validate_domain`：XDNS 节点名最终要写成 DNS 记录，
+    // 与证书路径对「什么算合法域名」必须同一口径，否则会出现「XDNS 接受、后续流程拒绝」。
+    let domain = match AcmeManager::validate_domain(trimmed) {
+        Ok(domain) => domain,
+        Err(e) => {
+            send_plain(
+                adapter,
+                target,
+                t!("xray.xdns_domain_invalid", "0" => e.to_string()).to_string(),
+            )
+            .await?;
+            // 非法输入不推进、不清状态：用户原地重输一次即可，不必重进菜单
+            return Ok(MessageAction::Handled);
+        }
+    };
+
+    // 状态在本次输入期间被其它路径改掉（并发消息 / 回调抢先消费）时不发按钮：
+    // 发了按钮就等于承诺「下一步会生成节点」，而状态已经不是解析器选择态了
+    if !state
+        .transition_domain_input(
+            target_str,
+            DomainInputStep::AwaitDomain,
+            DomainInputStep::AwaitXdnsResolver,
+            Some(domain.clone()),
+        )
+        .await
+    {
+        return Ok(MessageAction::Handled);
+    }
+
+    adapter
+        .send_message(
+            target,
+            MessageContent {
+                text: t!("xray.xdns_resolver_title", "0" => domain).to_string(),
+                markup: Some(Markup {
+                    buttons: vec![
+                        vec![
+                            InlineButton {
+                                text: t!("xray.xdns_resolver_udp").to_string(),
+                                data: "u_xdns_resolver:udp".to_string(),
+                            },
+                            InlineButton {
+                                text: t!("xray.xdns_resolver_doh2").to_string(),
+                                data: "u_xdns_resolver:doh2".to_string(),
+                            },
+                            InlineButton {
+                                text: t!("xray.xdns_resolver_doh3").to_string(),
+                                data: "u_xdns_resolver:doh3".to_string(),
+                            },
+                        ],
+                        // 返回按钮必须留在这一屏：只给三个解析器按钮的话，用户一旦
+                        // 不想继续就只能干等超时。走 u_xdns_cancel 而不是直接跳 KCP 菜单，
+                        // 是为了顺手清掉会话——否则「返回」之后用户再发消息会被
+                        // AwaitXdnsResolver 静默吞掉，直到 120 秒超时才恢复。
+                        vec![InlineButton {
+                            text: t!("menu.back").to_string(),
+                            data: "u_xdns_cancel".to_string(),
+                        }],
+                    ],
+                }),
+            },
+        )
+        .await?;
+
+    Ok(MessageAction::Handled)
+}
+
 /// 自定义放行输入分支（添加）。
 ///
 /// 单独成函数而不是塞进 ACME 的 match：该分支从校验到落盘都与 ACME 无关，
@@ -1925,11 +2043,18 @@ mod tests {
         chat_id: String,
         inner: Arc<Mutex<FakeStateInner>>,
         xdrive: Arc<Mutex<std::collections::HashMap<String, XdriveWizardSession>>>,
+        /// `domain_timeout_status` 的固定返回值：超时用例靠它进入 Expired 分支，
+        /// 其余用例保持 Active（与真实存储在有效期内一致）。
+        timeout: TimeoutStatus,
     }
 
     struct FakeStateInner {
         step: DomainInputStep,
         domain: Option<String>,
+        /// `take_domain_input` 被调用后置真。真实状态存储是「取出即删除」，
+        /// 因此此后的 `domain_input_snapshot` 必须返回 None——超时用例正是靠这点
+        /// 区分「状态已清空」和「状态原地不动」。
+        taken: bool,
     }
 
     impl FakeState {
@@ -1940,8 +2065,10 @@ mod tests {
                 inner: Arc::new(Mutex::new(FakeStateInner {
                     step,
                     domain: Some("example.com".to_string()),
+                    taken: false,
                 })),
                 xdrive: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                timeout: TimeoutStatus::Active,
             }
         }
 
@@ -1952,8 +2079,10 @@ mod tests {
                 inner: Arc::new(Mutex::new(FakeStateInner {
                     step: DomainInputStep::AwaitCredentials(provider),
                     domain: Some(domain.to_string()),
+                    taken: false,
                 })),
                 xdrive: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                timeout: TimeoutStatus::Active,
             }
         }
 
@@ -1962,13 +2091,38 @@ mod tests {
             Self {
                 source: DomainFlowSource::CustomAllowlistCheck,
                 chat_id: "test_chat".to_string(),
-                inner: Arc::new(Mutex::new(FakeStateInner { step, domain: None })),
+                inner: Arc::new(Mutex::new(FakeStateInner {
+                    step,
+                    domain: None,
+                    taken: false,
+                })),
                 xdrive: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                timeout: TimeoutStatus::Active,
+            }
+        }
+
+        /// XDNS 官方模式：输入的是用户自有域名，校验通过后只进入解析器选择，
+        /// 不涉及证书，因此初始 `domain` 为空。
+        fn xdns(step: DomainInputStep, timeout: TimeoutStatus) -> Self {
+            Self {
+                source: DomainFlowSource::Xdns,
+                chat_id: "test_chat".to_string(),
+                inner: Arc::new(Mutex::new(FakeStateInner {
+                    step,
+                    domain: None,
+                    taken: false,
+                })),
+                xdrive: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                timeout,
             }
         }
 
         fn snapshot(&self) -> DomainInputStep {
             self.inner.lock().unwrap().step.clone()
+        }
+
+        fn stored_domain(&self) -> Option<String> {
+            self.inner.lock().unwrap().domain.clone()
         }
     }
 
@@ -1999,6 +2153,9 @@ mod tests {
         async fn domain_input_snapshot(&self, chat_id: &str) -> Option<DomainInputState> {
             if chat_id == self.chat_id {
                 let inner = self.inner.lock().unwrap();
+                if inner.taken {
+                    return None;
+                }
                 Some(DomainInputState {
                     updated_at: std::time::Instant::now(),
                     source: self.source,
@@ -2029,11 +2186,15 @@ mod tests {
             }
             true
         }
-        async fn take_domain_input(&self, _chat_id: &str) -> Option<DomainInputState> {
-            self.domain_input_snapshot(&self.chat_id).await
+        async fn take_domain_input(&self, chat_id: &str) -> Option<DomainInputState> {
+            let snapshot = self.domain_input_snapshot(chat_id).await;
+            if chat_id == self.chat_id {
+                self.inner.lock().unwrap().taken = true;
+            }
+            snapshot
         }
         async fn domain_timeout_status(&self, _chat_id: &str, _timeout: Duration) -> TimeoutStatus {
-            TimeoutStatus::Active
+            self.timeout
         }
 
         async fn get_xdrive_wizard(&self, target: &str) -> Option<XdriveWizardSession> {
@@ -2689,6 +2850,107 @@ mod tests {
             "自检不得推进 ACME 输入状态"
         );
         assert_eq!(before, after, "自检不得改动 {base}");
+    }
+
+    /// XDNS 来源收到合法域名：只推进到「解析器选择」并给出三个解析器按钮。
+    ///
+    /// 关键断言是【不产出 `DomainReady`】：那是证书部署信号，一旦产出，dispatch 会把
+    /// 用户的自有域名当成待签发证书的域名送进 ACME。
+    #[tokio::test]
+    async fn xdns_domain_input_advances_to_resolver_selection() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        // 前后空格属于用户手滑，校验前先 trim
+        let action = handle_message(&adapter, &target, Some(" t.example.com "), false, &state)
+            .await
+            .unwrap();
+
+        assert!(
+            !matches!(&action, MessageAction::DomainReady { .. }),
+            "XDNS 域名绝不能走 DomainReady（会触发 ACME 证书部署）"
+        );
+        assert!(matches!(action, MessageAction::Handled));
+        assert_eq!(state.snapshot(), DomainInputStep::AwaitXdnsResolver);
+        assert_eq!(state.stored_domain(), Some("t.example.com".to_string()));
+        assert_eq!(
+            *adapter.button_data.lock().unwrap(),
+            vec![
+                "u_xdns_resolver:udp".to_string(),
+                "u_xdns_resolver:doh2".to_string(),
+                "u_xdns_resolver:doh3".to_string(),
+                // 返回按钮回 KCP 菜单，并且必须走 cancel（顺手清会话）
+                "u_xdns_cancel".to_string(),
+            ]
+        );
+        assert!(
+            adapter.last_text().contains("t.example.com"),
+            "解析器选择文案必须回显域名: {}",
+            adapter.last_text()
+        );
+    }
+
+    /// 非法域名：给出提示但状态原地不动（仍 `AwaitDomain`），用户重输一次即可。
+    #[tokio::test]
+    async fn xdns_invalid_domain_keeps_await_domain() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        for bad in ["http://x/y", "not a domain"] {
+            let action = handle_message(&adapter, &target, Some(bad), false, &state)
+                .await
+                .unwrap();
+
+            assert!(matches!(action, MessageAction::Handled));
+            assert_eq!(
+                state.snapshot(),
+                DomainInputStep::AwaitDomain,
+                "输入: {bad}"
+            );
+            assert_eq!(state.stored_domain(), None, "非法域名不得落进状态: {bad}");
+            assert!(
+                adapter.button_data.lock().unwrap().is_empty(),
+                "非法域名不得弹出解析器按钮: {bad}"
+            );
+        }
+    }
+
+    /// 空输入只提示、不消费：状态与域名都保持不变。
+    #[tokio::test]
+    async fn xdns_empty_input_keeps_await_domain() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Active);
+
+        let action = handle_message(&adapter, &target, Some("   "), false, &state)
+            .await
+            .unwrap();
+
+        assert!(matches!(action, MessageAction::Handled));
+        assert_eq!(state.snapshot(), DomainInputStep::AwaitDomain);
+        assert_eq!(state.stored_domain(), None);
+    }
+
+    /// 超时：状态被清空（`domain_input_snapshot` 返回 None），提示用户重新开始。
+    #[tokio::test]
+    async fn xdns_timeout_clears_domain_input_state() {
+        let adapter = RecordingAdapter::new();
+        let target = TargetId("test_chat".to_string());
+        let state = FakeState::xdns(DomainInputStep::AwaitDomain, TimeoutStatus::Expired);
+
+        let action = handle_message(&adapter, &target, Some("t.example.com"), false, &state)
+            .await
+            .unwrap();
+
+        assert!(matches!(action, MessageAction::Handled));
+        assert!(
+            state.domain_input_snapshot("test_chat").await.is_none(),
+            "超时后状态必须清空，否则用户会被永久困在输入态"
+        );
+        assert!(!adapter.last_text().is_empty(), "超时必须给用户一条提示");
+        assert!(adapter.button_data.lock().unwrap().is_empty());
     }
 
     /// 自检分支复用了既有 i18n key（三语文件不在本次允许改动的清单内，故不新增 key）：

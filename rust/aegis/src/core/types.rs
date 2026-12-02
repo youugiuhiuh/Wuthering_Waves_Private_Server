@@ -54,6 +54,9 @@ pub enum DomainFlowSource {
     /// 单独一个变体是为了让「不写盘」在类型层面就与上面的「添加」区分开，
     /// 否则只靠函数内部的布尔开关，日后很容易把自检接回写盘路径。
     CustomAllowlistCheck,
+    /// XDNS 官方模式：输入的是用户自有域名（`t.example.com`），走 NS 委派 + 本机 UDP 53，
+    /// 校验通过后进入解析器选择，绝不进入 ACME 证书路径。
+    Xdns,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,8 @@ pub enum DomainInputStep {
     AwaitProvider,
     AwaitCredentials(DnsProvider),
     Processing,
+    /// XDNS 官方模式：域名已接受，等待用户选择上游解析器（UDP / DoH h2 / DoH h3）。
+    AwaitXdnsResolver,
 }
 
 #[derive(Debug, Clone)]
