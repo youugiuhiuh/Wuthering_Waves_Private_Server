@@ -16,11 +16,22 @@ use crate::core::types::{BatchCreationResult, IpVersion};
 /// XDNS 官方模式要求的最低核心版本：`v26.10.21` 起才有对象格式 + DoH/h3。
 pub const XDNS_MIN_CORE_VERSION: (u32, u32, u32) = (26, 10, 21);
 pub const XDNS_PORT: i32 = 53;
+/// `types:[16]` @ `edns0:1232` 推导出的 MTU，保留作为行为锚点（`server_mtu()` 的默认值）。
 pub const XDNS_SERVER_MTU: i32 = 900;
 pub const XDNS_SERVER_TTI: i32 = 200;
 pub const XDNS_TTL: i32 = 200;
 pub const XDNS_EDNS0: i32 = 1232;
+pub const XDNS_DEFAULT_EDNS0: i32 = XDNS_EDNS0;
 pub const XDNS_RR_TYPE_TXT: i32 = 16;
+pub const XDNS_DEFAULT_TYPES: [i32; 1] = [XDNS_RR_TYPE_TXT];
+/// 一个 `domains` 条目最多承载的域名数（实测 26.11.9 的 `names[]` 多值可用）。
+pub const XDNS_MAX_DOMAINS: usize = 3;
+/// 上游 JSON 层**不校验** `types`（写错就是静默零吞吐），白名单由我们自己把关。
+pub const XDNS_ALLOWED_TYPES: [i32; 4] = [1, 5, 16, 28];
+pub const XDNS_MTU_MIN: i32 = 300;
+pub const XDNS_MTU_MAX: i32 = 1400;
+/// 非 base32 字母表（需核心包含 XTLS/Xray-core#7457；正式版会静默忽略）。
+pub const XDNS_ALPHABET_NON_BASE32: &str = "v9u8t0s1rqponmlkjihgfedcba765432";
 
 /// XDNS 上游解析器预设（规范 §6.3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,16 +39,28 @@ pub enum XdnsResolver {
     Udp,
     Doh2,
     Doh3,
+    /// 阿里 DoH：墙内可达，只出 h2（h3 未验证）。
+    DohAli,
+    /// 腾讯 DoH：墙内可达，只出 h2（h3 未验证）。
+    DohPub,
 }
 
 impl XdnsResolver {
-    pub const ALL: [XdnsResolver; 3] = [Self::Udp, Self::Doh2, Self::Doh3];
+    pub const ALL: [XdnsResolver; 5] = [
+        Self::Udp,
+        Self::Doh2,
+        Self::Doh3,
+        Self::DohAli,
+        Self::DohPub,
+    ];
 
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "udp" => Some(Self::Udp),
             "doh2" => Some(Self::Doh2),
             "doh3" => Some(Self::Doh3),
+            "doh_ali" => Some(Self::DohAli),
+            "doh_pub" => Some(Self::DohPub),
             _ => None,
         }
     }
@@ -47,7 +70,24 @@ impl XdnsResolver {
             Self::Udp => "udp",
             Self::Doh2 => "doh2",
             Self::Doh3 => "doh3",
+            Self::DohAli => "doh_ali",
+            Self::DohPub => "doh_pub",
         }
+    }
+
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            Self::Udp => "xray.xdns_resolver_udp",
+            Self::Doh2 => "xray.xdns_resolver_doh2",
+            Self::Doh3 => "xray.xdns_resolver_doh3",
+            Self::DohAli => "xray.xdns_resolver_doh_ali",
+            Self::DohPub => "xray.xdns_resolver_doh_pub",
+        }
+    }
+
+    /// 国内解析器：能穿过墙，但能看到全部 QNAME（= 整条隧道内容）。
+    pub fn is_domestic(&self) -> bool {
+        matches!(self, Self::DohAli | Self::DohPub)
     }
 
     pub fn label(&self) -> &'static str {
@@ -55,6 +95,8 @@ impl XdnsResolver {
             Self::Udp => "UDP 1.1.1.1",
             Self::Doh2 => "DoH h2",
             Self::Doh3 => "DoH h3",
+            Self::DohAli => "AliDNS DoH h2",
+            Self::DohPub => "DNSPod DoH h2",
         }
     }
 
@@ -75,43 +117,228 @@ impl XdnsResolver {
                 "tlsConfig": {"serverName": "dns.google", "alpn": ["h3"]},
                 "quicConfig": {}
             }),
+            // 国内 DoH 只出 h2：h3 未实测，不给。
+            Self::DohAli => json!({
+                "addrs": ["https://dns.alidns.com/dns-query"],
+                "worker": 32,
+                "tlsConfig": {"serverName": "dns.alidns.com"}
+            }),
+            Self::DohPub => json!({
+                "addrs": ["https://doh.pub/dns-query"],
+                "worker": 32,
+                "tlsConfig": {"serverName": "doh.pub"}
+            }),
         }
     }
 }
 
+/// 一个 XDNS 节点的完整可调参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XdnsSpec {
+    /// 1..=`XDNS_MAX_DOMAINS`，顺序即写进 `names[]` 的顺序。
+    pub domains: Vec<String>,
+    pub resolver: XdnsResolver,
+    /// 上游只拿它做 qtype 过滤；默认 TXT。
+    pub types: Vec<i32>,
+    pub edns0: i32,
+    /// `None` = base32（默认）。非 None 必须 32 个唯一 `a-z0-9`。
+    pub alphabet: Option<&'static str>,
+}
+
+impl XdnsSpec {
+    pub fn new(domains: Vec<String>, resolver: XdnsResolver) -> Self {
+        Self {
+            domains,
+            resolver,
+            types: XDNS_DEFAULT_TYPES.to_vec(),
+            edns0: XDNS_DEFAULT_EDNS0,
+            alphabet: None,
+        }
+    }
+
+    /// 上游 JSON 层不校验 `types`/`alphabet`，所以这里必须拦死。
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.domains.is_empty() || self.domains.len() > XDNS_MAX_DOMAINS {
+            return Err(format!(
+                "域名数量必须为 1..={XDNS_MAX_DOMAINS} 个，当前 {} 个",
+                self.domains.len()
+            ));
+        }
+        for domain in &self.domains {
+            validate_domain_syntax(domain)?;
+        }
+        if self.types.is_empty() {
+            return Err("types 至少要有一个记录类型（推荐 [16]）".to_string());
+        }
+        for rr_type in &self.types {
+            if !XDNS_ALLOWED_TYPES.contains(rr_type) {
+                return Err(format!("不支持的记录类型 {rr_type}（只允许 1/5/16/28）"));
+            }
+        }
+        if self.edns0 != 0 && !(512..=4096).contains(&self.edns0) {
+            return Err(format!("edns0 必须为 0 或 512..=4096，当前 {}", self.edns0));
+        }
+        if let Some(alphabet) = self.alphabet {
+            validate_alphabet(alphabet)?;
+        }
+        Ok(())
+    }
+
+    /// 由「记录类型 × edns0」容量表取最小值再减 32；300..=1400。
+    pub fn server_mtu(&self) -> i32 {
+        let capacity = xdns_downlink_capacity(&self.types, self.edns0);
+        (capacity as i32)
+            .saturating_sub(32)
+            .clamp(XDNS_MTU_MIN, XDNS_MTU_MAX)
+    }
+}
+
+/// 单个域名的**语法级**校验：只挡明显的手误，语义/字符集仍由
+/// `AcmeManager::validate_domain` 复核（调用方负责）。
+fn validate_domain_syntax(domain: &str) -> std::result::Result<(), String> {
+    if domain.is_empty() {
+        return Err("域名不能为空".to_string());
+    }
+    if !domain.is_ascii() {
+        return Err(format!("域名 {domain} 只能包含 ASCII 字符"));
+    }
+    if domain.contains("://") {
+        return Err(format!("域名 {domain} 不要带协议前缀（只填主机名）"));
+    }
+    if domain.contains('/') {
+        return Err(format!("域名 {domain} 不要带路径"));
+    }
+    if domain.contains(':') {
+        return Err(format!("域名 {domain} 不要带端口"));
+    }
+    if domain.chars().any(char::is_whitespace) {
+        return Err(format!("域名 {domain} 不能含空格"));
+    }
+    if domain.len() > 253 {
+        return Err(format!("域名 {domain} 超过 253 字符"));
+    }
+    if !domain.contains('.') {
+        return Err(format!("域名 {domain} 至少要有两级（形如 t.example.com）"));
+    }
+    for label in domain.split('.') {
+        if label.is_empty() {
+            return Err(format!("域名 {domain} 含空的 label"));
+        }
+        if label.len() > 63 {
+            return Err(format!("域名 {domain} 的 label 超过 63 字符"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_alphabet(alphabet: &str) -> std::result::Result<(), String> {
+    let bytes = alphabet.as_bytes();
+    if bytes.len() != 32 {
+        return Err(format!("alphabet 必须是 32 个字符，当前 {}", bytes.len()));
+    }
+    let mut seen = [false; 36];
+    for &byte in bytes {
+        let slot = match byte {
+            b'a'..=b'z' => (byte - b'a') as usize,
+            b'0'..=b'9' => 26 + (byte - b'0') as usize,
+            _ => return Err(format!("alphabet 只能含 a-z0-9，出现了 {}", byte as char)),
+        };
+        if seen[slot] {
+            return Err(format!("alphabet 存在重复字符 {}", byte as char));
+        }
+        seen[slot] = true;
+    }
+    Ok(())
+}
+
+/// 输入解析：逗号（半角/全角）或空白分隔，去空、去重保序，1..=3 个。
+pub fn split_xdns_domains(input: &str) -> std::result::Result<Vec<String>, String> {
+    let mut domains: Vec<String> = Vec::new();
+    for token in input.split(|c: char| c == ',' || c == '，' || c.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() || domains.iter().any(|kept| kept == token) {
+            continue;
+        }
+        domains.push(token.to_string());
+    }
+    if domains.is_empty() {
+        return Err("请至少输入一个域名".to_string());
+    }
+    if domains.len() > XDNS_MAX_DOMAINS {
+        return Err(format!(
+            "最多 {XDNS_MAX_DOMAINS} 个域名，当前 {} 个",
+            domains.len()
+        ));
+    }
+    for domain in &domains {
+        validate_domain_syntax(domain)?;
+    }
+    Ok(domains)
+}
+
+/// 单类型单档容量（官方文档容量表，不反推上游公式——实测对不上）。
+fn capacity_for_type(rr_type: i32, edns0: i32) -> Option<usize> {
+    let large = edns0 >= XDNS_EDNS0;
+    match rr_type {
+        // CNAME 视域名长度而定，保守取 A 值。
+        1 | 5 => Some(if large { 174 } else { 39 }),
+        16 => Some(if large { 932 } else { 215 }),
+        28 => Some(if large { 492 } else { 117 }),
+        _ => None,
+    }
+}
+
+/// 配置里所有记录类型的**最小值**；空 `types` 按 TXT 处理。
+pub fn xdns_downlink_capacity(types: &[i32], edns0: i32) -> usize {
+    let types = if types.is_empty() {
+        &XDNS_DEFAULT_TYPES[..]
+    } else {
+        types
+    };
+    types
+        .iter()
+        .filter_map(|rr_type| capacity_for_type(*rr_type, edns0))
+        .min()
+        .unwrap_or_else(|| capacity_for_type(XDNS_RR_TYPE_TXT, edns0).unwrap_or(0))
+}
+
 impl ConfigManager {
     /// `finalmask.udp` 数组里的那一项（规范 §6.1）。
-    pub fn build_xdns_mask_json(domain: &str, resolver: &XdnsResolver) -> Value {
+    pub fn build_xdns_mask_json(spec: &XdnsSpec) -> Value {
+        let mut domain = json!({
+            "names": spec.domains,
+            "types": spec.types,
+            "edns0": spec.edns0,
+        });
+        // 只有显式配置时才写；默认（base32）不出现该键。
+        if let Some(alphabet) = spec.alphabet {
+            domain["alphabet"] = json!(alphabet);
+        }
         json!({
             "type": "xdns",
             "settings": {
-                "domains": [{
-                    "names": [domain],
-                    "types": [XDNS_RR_TYPE_TXT],
-                    "edns0": XDNS_EDNS0
-                }],
-                "resolvers": [resolver.settings_json()],
+                "domains": [domain],
+                "resolvers": [spec.resolver.settings_json()],
                 "extraPoll": 1
             }
         })
     }
 
-    /// 完整 XDNS inbound：在 mKCP alone 基础上换成 xdns 遮罩，并把 MTU/TTI 调低。
+    /// 完整 XDNS inbound：在 mKCP alone 基础上换成 xdns 遮罩，并按 spec 推导 MTU。
     pub fn build_xdns_inbound(
         tag: &str,
         uuid: &str,
         email: &str,
         ip_version: IpVersion,
-        domain: &str,
-        resolver: &XdnsResolver,
+        spec: &XdnsSpec,
         decryption: &str,
     ) -> Value {
         // 复用 mKCP inbound 骨架（listen/settings/sniffing 完全一致），只覆写三处。
         let mut inbound =
             Self::build_kcp_inbound(tag, XDNS_PORT, uuid, email, ip_version, &[], decryption);
         let stream = &mut inbound["streamSettings"];
-        stream["finalmask"]["udp"] = json!([Self::build_xdns_mask_json(domain, resolver)]);
-        stream["kcpSettings"]["mtu"] = json!(XDNS_SERVER_MTU);
+        stream["finalmask"]["udp"] = json!([Self::build_xdns_mask_json(spec)]);
+        stream["kcpSettings"]["mtu"] = json!(spec.server_mtu());
         stream["kcpSettings"]["tti"] = json!(XDNS_SERVER_TTI);
         inbound
     }
@@ -123,11 +350,10 @@ impl ConfigManager {
         host: &str,
         email: &str,
         ip_version: IpVersion,
-        domain: &str,
-        resolver: &XdnsResolver,
+        spec: &XdnsSpec,
         encryption: &str,
     ) -> String {
-        let finalmask = json!({"udp": [Self::build_xdns_mask_json(domain, resolver)]});
+        let finalmask = json!({"udp": [Self::build_xdns_mask_json(spec)]});
         let fm_encoded = utf8_percent_encode(
             &serde_json::to_string(&finalmask).unwrap(),
             NON_ALPHANUMERIC,
@@ -153,10 +379,12 @@ impl ConfigManager {
     /// 懒决策：不新增 `Proto::Xdns`，复用 `Proto::Kcp` 的 `batch_kcp_*` 文件名，
     /// 节点身份靠 `XDNS-` tag 识别。
     pub async fn create_xdns_node(
-        domain: &str,
-        resolver: &XdnsResolver,
+        spec: &XdnsSpec,
         ip_version: IpVersion,
     ) -> Result<BatchCreationResult> {
+        // 上游不校验 types/alphabet，生成前必须自己拦。
+        spec.validate().map_err(anyhow::Error::msg)?;
+
         let uuid = Self::generate_wwps_uuid().await?;
         let (decryption, encryption) = Self::generate_vless_encryption_keys().await?;
         let uuid_short = Self::uuid_short_prefix(&uuid);
@@ -168,7 +396,7 @@ impl ConfigManager {
         let (host, _) = Self::resolve_public_hosts(ip_version, ip, ipv6)?;
 
         let tag = format!("XDNS-{}", uuid_short);
-        let email = format!("{}-vless-xdns-{}", uuid_short, resolver.code());
+        let email = format!("{}-vless-xdns-{}", uuid_short, spec.resolver.code());
 
         if let Err(e) =
             crate::core::system::maintenance::MaintenanceManager::allow_port(XDNS_PORT as u16).await
@@ -176,24 +404,9 @@ impl ConfigManager {
             log::warn!("XDNS: 放行 UDP {} 失败（继续生成节点）: {}", XDNS_PORT, e);
         }
 
-        let inbound = Self::build_xdns_inbound(
-            &tag,
-            &uuid,
-            &email,
-            ip_version,
-            domain,
-            resolver,
-            &decryption,
-        );
-        let link = Self::generate_xdns_client_link(
-            &uuid,
-            &host,
-            &email,
-            ip_version,
-            domain,
-            resolver,
-            &encryption,
-        );
+        let inbound = Self::build_xdns_inbound(&tag, &uuid, &email, ip_version, spec, &decryption);
+        let link =
+            Self::generate_xdns_client_link(&uuid, &host, &email, ip_version, spec, &encryption);
 
         Self::create_standalone_config(vec![inbound], vec![link], Proto::Kcp).await
     }
@@ -363,6 +576,14 @@ mod tests {
     const DECRYPTION: &str = "wwps-decryption-test-key.native.600s.Zm9vYmFy";
     const ENCRYPTION: &str = "wwps-encryption-test-key.native.0rtt.Zm9vYmFy";
 
+    fn spec_of(domains: &[&str], resolver: XdnsResolver) -> XdnsSpec {
+        XdnsSpec::new(domains.iter().map(|d| (*d).to_string()).collect(), resolver)
+    }
+
+    fn default_spec(resolver: XdnsResolver) -> XdnsSpec {
+        spec_of(&[DOMAIN], resolver)
+    }
+
     #[test]
     fn test_xdns_resolver_presets_match_spec() {
         assert_eq!(
@@ -386,17 +607,68 @@ mod tests {
                 "quicConfig": {}
             })
         );
+        assert_eq!(
+            XdnsResolver::DohAli.settings_json(),
+            json!({
+                "addrs": ["https://dns.alidns.com/dns-query"],
+                "worker": 32,
+                "tlsConfig": {"serverName": "dns.alidns.com"}
+            })
+        );
+        assert_eq!(
+            XdnsResolver::DohPub.settings_json(),
+            json!({
+                "addrs": ["https://doh.pub/dns-query"],
+                "worker": 32,
+                "tlsConfig": {"serverName": "doh.pub"}
+            })
+        );
+    }
+
+    /// 国内 DoH 只出 h2：带了 alpn/quicConfig 就说明写错档了。
+    #[test]
+    fn test_xdns_domestic_resolvers_are_h2_only() {
+        for resolver in [XdnsResolver::DohAli, XdnsResolver::DohPub] {
+            let settings = resolver.settings_json();
+            assert_eq!(settings["worker"], 32, "{resolver:?}");
+            let server_name = settings["tlsConfig"]["serverName"]
+                .as_str()
+                .unwrap_or_default();
+            let addr = settings["addrs"][0].as_str().unwrap_or_default();
+            assert!(addr.starts_with("https://"), "{addr}");
+            assert!(
+                addr.contains(server_name),
+                "{resolver:?} 的 serverName 应与 URL host 一致"
+            );
+            assert!(
+                settings.get("quicConfig").is_none(),
+                "{resolver:?} 不能带 quicConfig"
+            );
+            assert!(
+                settings["tlsConfig"].get("alpn").is_none(),
+                "{resolver:?} 不能带 alpn"
+            );
+        }
     }
 
     #[test]
     fn test_xdns_resolver_code_roundtrip() {
-        assert_eq!(XdnsResolver::ALL.len(), 3);
+        assert_eq!(XdnsResolver::ALL.len(), 5);
         for resolver in XdnsResolver::ALL {
             assert_eq!(XdnsResolver::from_code(resolver.code()), Some(resolver));
+            assert!(!resolver.label().is_empty());
         }
         assert_eq!(XdnsResolver::from_code("udp"), Some(XdnsResolver::Udp));
         assert_eq!(XdnsResolver::from_code("doh2"), Some(XdnsResolver::Doh2));
         assert_eq!(XdnsResolver::from_code("doh3"), Some(XdnsResolver::Doh3));
+        assert_eq!(
+            XdnsResolver::from_code("doh_ali"),
+            Some(XdnsResolver::DohAli)
+        );
+        assert_eq!(
+            XdnsResolver::from_code("doh_pub"),
+            Some(XdnsResolver::DohPub)
+        );
         assert_eq!(XdnsResolver::from_code("tcp"), None);
         assert_eq!(XdnsResolver::from_code(""), None);
         assert_eq!(XdnsResolver::Udp.label(), "UDP 1.1.1.1");
@@ -405,8 +677,212 @@ mod tests {
     }
 
     #[test]
+    fn test_xdns_resolver_i18n_keys() {
+        let keys: Vec<&str> = XdnsResolver::ALL.iter().map(|r| r.i18n_key()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "xray.xdns_resolver_udp",
+                "xray.xdns_resolver_doh2",
+                "xray.xdns_resolver_doh3",
+                "xray.xdns_resolver_doh_ali",
+                "xray.xdns_resolver_doh_pub",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_xdns_resolver_is_domestic() {
+        assert!(!XdnsResolver::Udp.is_domestic());
+        assert!(!XdnsResolver::Doh2.is_domestic());
+        assert!(!XdnsResolver::Doh3.is_domestic());
+        assert!(XdnsResolver::DohAli.is_domestic());
+        assert!(XdnsResolver::DohPub.is_domestic());
+    }
+
+    #[test]
+    fn test_xdns_split_domains_accepts_all_separators() {
+        assert_eq!(
+            split_xdns_domains("a.com,b.com").unwrap(),
+            vec!["a.com", "b.com"]
+        );
+        assert_eq!(
+            split_xdns_domains("a.com b.com").unwrap(),
+            vec!["a.com", "b.com"]
+        );
+        assert_eq!(
+            split_xdns_domains("a.com，b.com").unwrap(),
+            vec!["a.com", "b.com"]
+        );
+        assert_eq!(split_xdns_domains("t.example.com").unwrap().len(), 1);
+        // 混杂分隔符 + 换行。
+        assert_eq!(
+            split_xdns_domains(" a.com,\nb.com ， \tc.org ").unwrap(),
+            vec!["a.com", "b.com", "c.org"]
+        );
+    }
+
+    #[test]
+    fn test_xdns_split_domains_dedupes_in_order() {
+        assert_eq!(
+            split_xdns_domains(" a.com , a.com ").unwrap(),
+            vec!["a.com"]
+        );
+        assert_eq!(
+            split_xdns_domains("a.com,b.com,a.com").unwrap(),
+            vec!["a.com", "b.com"]
+        );
+    }
+
+    #[test]
+    fn test_xdns_split_domains_rejects() {
+        assert!(split_xdns_domains("").is_err(), "空串必须报错");
+        assert!(split_xdns_domains("   ,  ").is_err(), "只有分隔符必须报错");
+        assert!(
+            split_xdns_domains("a.com,b.com,c.org,d.net").is_err(),
+            "超过 3 个必须报错"
+        );
+        assert!(
+            split_xdns_domains("http://x/y").is_err(),
+            "带 scheme/path 必须报错"
+        );
+        assert!(split_xdns_domains("a.com:8443").is_err(), "带端口必须报错");
+        assert!(split_xdns_domains("localhost").is_err(), "缺 . 必须报错");
+        assert!(
+            split_xdns_domains(&format!("{}.com", "a".repeat(64))).is_err(),
+            "label 超 63 必须报错"
+        );
+        // 报错文案是中文（UI 直接展示）。
+        let err = split_xdns_domains("a.com,b.com,c.org,d.net").unwrap_err();
+        assert!(err.contains('个'), "{err}");
+    }
+
+    #[test]
+    fn test_xdns_spec_validate_accepts_defaults() {
+        let spec = default_spec(XdnsResolver::Udp);
+        assert_eq!(spec.types, vec![16]);
+        assert_eq!(spec.edns0, XDNS_DEFAULT_EDNS0);
+        assert_eq!(spec.alphabet, None);
+        assert_eq!(spec.validate(), Ok(()));
+
+        // edns0:0 表示交给上游默认，合法。
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.edns0 = 0;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.edns0 = 512;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.alphabet = Some(XDNS_ALPHABET_NON_BASE32);
+        assert_eq!(spec.validate(), Ok(()));
+
+        let spec = spec_of(&["a.com", "b.com", "c.org"], XdnsResolver::DohPub);
+        assert_eq!(spec.validate(), Ok(()));
+    }
+
+    #[test]
+    fn test_xdns_spec_validate_rejects() {
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.types = vec![99];
+        assert!(spec.validate().is_err(), "types:[99] 必须拦");
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.types = vec![];
+        assert!(spec.validate().is_err(), "空 types 必须拦");
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.edns0 = 5000;
+        assert!(spec.validate().is_err(), "edns0:5000 必须拦");
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.edns0 = 500;
+        assert!(spec.validate().is_err(), "edns0:500 必须拦");
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.alphabet = Some("v9u8t0s1rqponmlkjihgfedcba76543");
+        assert!(spec.validate().is_err(), "31 字符 alphabet 必须拦");
+
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.alphabet = Some("v9u8t0s1rqponmlkjihgfedcba765433");
+        assert!(spec.validate().is_err(), "重复字符 alphabet 必须拦");
+
+        let spec = spec_of(&["a.com", "b.com", "c.org", "d.net"], XdnsResolver::Udp);
+        assert!(spec.validate().is_err(), "4 个域名必须拦");
+
+        let spec = spec_of(&[], XdnsResolver::Udp);
+        assert!(spec.validate().is_err(), "0 个域名必须拦");
+
+        let spec = spec_of(&["http://x/y"], XdnsResolver::Udp);
+        assert!(spec.validate().is_err(), "带 scheme 的域名必须拦");
+    }
+
+    #[test]
+    fn test_xdns_downlink_capacity_table() {
+        // edns0 >= 1232 一档
+        assert_eq!(xdns_downlink_capacity(&[1], 1232), 174);
+        assert_eq!(xdns_downlink_capacity(&[5], 1232), 174, "CNAME 保守取 A 值");
+        assert_eq!(xdns_downlink_capacity(&[16], 1232), 932);
+        assert_eq!(xdns_downlink_capacity(&[28], 1232), 492);
+        // edns0 < 1232（含 512）一档
+        assert_eq!(xdns_downlink_capacity(&[1], 512), 39);
+        assert_eq!(xdns_downlink_capacity(&[5], 512), 39);
+        assert_eq!(xdns_downlink_capacity(&[16], 512), 215);
+        assert_eq!(xdns_downlink_capacity(&[28], 512), 117);
+        // 空 types 按 TXT
+        assert_eq!(xdns_downlink_capacity(&[], 1232), 932);
+        // 取最小值
+        assert_eq!(xdns_downlink_capacity(&[16, 1], 1232), 174);
+        assert_eq!(xdns_downlink_capacity(&[16, 28], 1232), 492);
+    }
+
+    #[test]
+    fn test_xdns_server_mtu_is_derived() {
+        let txt = default_spec(XdnsResolver::Udp);
+        assert_eq!(txt.server_mtu(), 900, "TXT@1232 必须锁死 900");
+        assert_eq!(txt.server_mtu(), XDNS_SERVER_MTU);
+
+        for rr_type in [1, 28] {
+            let mut spec = default_spec(XdnsResolver::Udp);
+            spec.types = vec![rr_type];
+            assert!(
+                spec.server_mtu() < 900,
+                "type {rr_type} 的 MTU 必须小于 900（实际 {}）",
+                spec.server_mtu()
+            );
+            assert!(spec.server_mtu() >= XDNS_MTU_MIN);
+        }
+
+        let mut a_only = default_spec(XdnsResolver::Udp);
+        a_only.types = vec![1];
+
+        let mut both = default_spec(XdnsResolver::Udp);
+        both.types = vec![16, 1];
+        assert_eq!(
+            both.server_mtu(),
+            a_only.server_mtu(),
+            "多类型取最小值 ⇒ 结果等于最保守的单一类型"
+        );
+        assert!(
+            both.server_mtu() < txt.server_mtu(),
+            "A+TXT 必须比纯 TXT 更小"
+        );
+        assert_eq!(
+            both.server_mtu(),
+            XDNS_MTU_MIN,
+            "A 记录容量 174-32=142 低于下限，落到 300"
+        );
+
+        // edns0 掉到 512 一档后 TXT 容量 215-32=183 → 下限 300。
+        let mut small = default_spec(XdnsResolver::Udp);
+        small.edns0 = 512;
+        assert_eq!(small.server_mtu(), XDNS_MTU_MIN);
+    }
+
+    #[test]
     fn test_xdns_mask_json_shape() {
-        let mask = ConfigManager::build_xdns_mask_json(DOMAIN, &XdnsResolver::Doh2);
+        let mask = ConfigManager::build_xdns_mask_json(&default_spec(XdnsResolver::Doh2));
         assert_eq!(mask["type"], "xdns");
         assert_eq!(
             mask["settings"]["domains"],
@@ -420,14 +896,63 @@ mod tests {
     }
 
     #[test]
+    fn test_xdns_mask_json_multi_domain_keeps_order() {
+        let spec = spec_of(
+            &["t.example.com", "t2.example.org", "t3.example.net"],
+            XdnsResolver::DohAli,
+        );
+        let mask = ConfigManager::build_xdns_mask_json(&spec);
+        let domains = mask["settings"]["domains"].as_array().expect("domains");
+        assert_eq!(domains.len(), 1, "多域名写进同一个 domains 条目");
+        assert_eq!(
+            domains[0]["names"],
+            json!(["t.example.com", "t2.example.org", "t3.example.net"]),
+            "names 顺序必须与输入一致"
+        );
+        assert_eq!(domains[0]["types"], json!([16]));
+        assert_eq!(domains[0]["edns0"], 1232);
+        assert!(
+            domains[0].get("alphabet").is_none(),
+            "alphabet=None 时 JSON 里不能出现该键"
+        );
+        assert_eq!(
+            mask["settings"]["resolvers"],
+            json!([XdnsResolver::DohAli.settings_json()]),
+            "resolvers 仍然只有一项"
+        );
+    }
+
+    #[test]
+    fn test_xdns_mask_json_carries_alphabet_when_set() {
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.alphabet = Some(XDNS_ALPHABET_NON_BASE32);
+        let mask = ConfigManager::build_xdns_mask_json(&spec);
+        let alphabet = mask["settings"]["domains"][0]["alphabet"]
+            .as_str()
+            .expect("alphabet 键必须存在");
+        assert_eq!(alphabet, XDNS_ALPHABET_NON_BASE32);
+        assert_eq!(alphabet.chars().count(), 32);
+    }
+
+    #[test]
+    fn test_xdns_mask_json_carries_custom_types_and_edns0() {
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.types = vec![16, 28];
+        spec.edns0 = 0;
+        let mask = ConfigManager::build_xdns_mask_json(&spec);
+        assert_eq!(mask["settings"]["domains"][0]["types"], json!([16, 28]));
+        assert_eq!(mask["settings"]["domains"][0]["edns0"], 0);
+    }
+
+    #[test]
     fn test_xdns_inbound_base_shape() {
+        let spec = default_spec(XdnsResolver::Udp);
         let inbound = ConfigManager::build_xdns_inbound(
             "XDNS-550e8400",
             UUID,
             EMAIL,
             IpVersion::IPv4,
-            DOMAIN,
-            &XdnsResolver::Udp,
+            &spec,
             DECRYPTION,
         );
 
@@ -452,10 +977,7 @@ mod tests {
 
         let udp = stream["finalmask"]["udp"].as_array().expect("udp 数组");
         assert_eq!(udp.len(), 1, "独立流程只有 xdns 一项");
-        assert_eq!(
-            udp[0],
-            ConfigManager::build_xdns_mask_json(DOMAIN, &XdnsResolver::Udp)
-        );
+        assert_eq!(udp[0], ConfigManager::build_xdns_mask_json(&spec));
 
         assert_eq!(inbound["sniffing"]["enabled"], true);
         assert_eq!(
@@ -466,6 +988,26 @@ mod tests {
     }
 
     #[test]
+    fn test_xdns_inbound_mtu_follows_spec() {
+        let mut spec = default_spec(XdnsResolver::Udp);
+        spec.types = vec![1];
+        let inbound = ConfigManager::build_xdns_inbound(
+            "XDNS-1",
+            UUID,
+            EMAIL,
+            IpVersion::IPv4,
+            &spec,
+            DECRYPTION,
+        );
+        assert_eq!(
+            inbound["streamSettings"]["kcpSettings"]["mtu"],
+            json!(spec.server_mtu())
+        );
+        assert!(spec.server_mtu() < 900);
+        assert_eq!(inbound["streamSettings"]["kcpSettings"]["tti"], 200);
+    }
+
+    #[test]
     fn test_xdns_inbound_ipv6_listen() {
         for ip_version in [IpVersion::IPv6, IpVersion::SplitStackV6Primary] {
             let inbound = ConfigManager::build_xdns_inbound(
@@ -473,8 +1015,7 @@ mod tests {
                 UUID,
                 EMAIL,
                 ip_version,
-                DOMAIN,
-                &XdnsResolver::Udp,
+                &default_spec(XdnsResolver::Udp),
                 DECRYPTION,
             );
             assert_eq!(inbound["listen"], "::", "{ip_version:?} 应监听 ::");
@@ -483,13 +1024,13 @@ mod tests {
 
     #[test]
     fn test_xdns_client_link_carries_finalmask() {
+        let spec = default_spec(XdnsResolver::Doh3);
         let link = ConfigManager::generate_xdns_client_link(
             UUID,
             "203.0.113.1",
             EMAIL,
             IpVersion::IPv4,
-            DOMAIN,
-            &XdnsResolver::Doh3,
+            &spec,
             ENCRYPTION,
         );
 
@@ -517,7 +1058,7 @@ mod tests {
         let fm: Value = serde_json::from_str(&fm_decoded).unwrap();
         assert_eq!(
             fm,
-            json!({"udp": [ConfigManager::build_xdns_mask_json(DOMAIN, &XdnsResolver::Doh3)]})
+            json!({"udp": [ConfigManager::build_xdns_mask_json(&spec)]})
         );
     }
 
@@ -528,8 +1069,7 @@ mod tests {
             "2001:db8::1",
             EMAIL,
             IpVersion::IPv6,
-            DOMAIN,
-            &XdnsResolver::Udp,
+            &default_spec(XdnsResolver::Udp),
             ENCRYPTION,
         );
         assert!(
