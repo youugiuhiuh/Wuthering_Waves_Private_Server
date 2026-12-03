@@ -475,7 +475,7 @@ xray:
   xdrive_guide_aws_step2: "🟠 <b>ステップ 2 / 4 (AWS S3)</b>\n✅ リージョンを保存しました！\n\n👉 作成した <b>バケット名 (Bucket)</b> を入力してください："
   xdrive_guide_aws_step3: "🟠 <b>ステップ 3 / 4 (AWS S3)</b>\n✅ バケット名を保存しました！\n\n👉 <b>Access Key ID</b> (AKIAから始まる20文字) を入力してください："
   xdrive_guide_aws_step4: "🟠 <b>ステップ 4 / 4 (AWS S3)</b>\n✅ Access Key を保存しました！\n\n👉 <b>Secret Access Key</b> (40文字のシークレット) を入力してください："
-  xdrive_guide_tigris_step1: "☁️ <b>XDRIVE Tigris ウィザード</b>\n• 5GB 無料ストレージ / 転送料無料 / 中国本土から接続可能\n• エンドポイント：https://t3.storage.dev | リージョン：auto | Path-Style：無効\n• 無料枠とクレジットカード要否は公式登録ページをご確認ください\n\n📖 <b>開通ガイド：</b>\n1. https://console.tigris.dev/ にログインしてバケットを作成\n2. Access Keys で新しいキーを作成し、<b>Access Key ID</b> と <b>Secret Access Key</b> を取得\n\n👉 <b>ステップ 1 / 3：</b><b>バケット名 (Bucket)</b> を入力してください："
+  xdrive_guide_tigris_step1: "☁️ <b>XDRIVE Tigris ウィザード</b>\n• 5GB 無料ストレージ / 転送料無料 / 中国本土から接続可能\n• エンドポイント：https://t3.storage.dev | リージョン：auto | Path-Style：無効\n• 無料枠：月 10,000 Class A + 100,000 Class B。XDRIVE の LIST は Class A なので、常時接続では超過する可能性があります\n\n📖 <b>開通ガイド（Bucket と Key は同じアカウントで）：</b>\n1. https://console.tigris.dev/ にログインし、<b>Access Key を作成するのと同じアカウント/組織</b>でバケットを作成\n   ⚠️ バケットが別の Member の所有場合、この Key は 403 になります。Member は他人のバケットに権限を付与できません\n2. Access Keys でキーを作成し、そのバケットに対する <b>Read/Write/List</b> 権限（buckets_roles または IAM Policy）を付与\n3. <b>Access Key ID</b> と <b>Secret Access Key</b> をコピー\n\n👉 <b>ステップ 1 / 3：</b><b>バケット名 (Bucket)</b> を入力してください："
   xdrive_guide_tigris_step2: "☁️ <b>ステップ 2 / 3 (Tigris)</b>\n✅ バケット名を保存しました！\n\n👉 <b>Access Key ID</b> を入力してください："
   xdrive_guide_tigris_step3: "☁️ <b>ステップ 3 / 3 (Tigris)</b>\n✅ Access Key を保存しました！\n\n👉 <b>Secret Access Key</b> を入力してください："
 
