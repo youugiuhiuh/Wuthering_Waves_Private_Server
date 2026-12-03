@@ -132,6 +132,8 @@ S3Config { endpoint, region, bucket, path_style }
 | Filebase | `https://s3.filebase.io` | `auto` | `true` | 单全球 endpoint，region 用 `auto` 签名 |
 | IBM COS | `https://s3.ap.cloud-object-storage.appdomain.cloud` | `ap` | `true` | 亚太跨区域 endpoint；如需固定区域可后续用自定义 S3 |
 
+> **新增平台流程（强制）**：不要直接复用 `new_s3()` 的通用默认值。先把平台部署到服务器并确认 bucket / AK / SK 可读写，再用真实 XDRIVE 隧道做 `segmentBytes` / `concurrency` / `flushInterval` / `pollInterval` / `maxPollInterval` / `eagerWindow` 的单参数 A/B，最后按「吞吐 + TTFB + 请求/带宽成本」选出黄金平衡线，再写入该平台的 preset。
+
 #### 6.2.1 Tigris 预设调参
 
 基于 RackNerd（美国）同机、真实 XDRIVE 隧道（临时 server/client + SOCKS + 10MB 本地 HTTP 源）做单参数 A/B；每档 warm-up 1 次，测 3~5 次取中位数。

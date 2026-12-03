@@ -77,6 +77,12 @@ pub struct XdriveConfig {
     pub hole_timeout_ms: Option<u32>,
 }
 
+// 新增云存储平台时，不要直接把 new_s3() 的通用默认值当成最终参数。务必：
+// 1. 先部署到真实服务器，确认 bucket / AK / SK 可读写；
+// 2. 用真实 XDRIVE 隧道做单参数 A/B：segmentBytes、concurrency、flushInterval、
+//    pollInterval、maxPollInterval、eagerWindow；
+// 3. 以「吞吐 + TTFB + 请求/带宽成本」选出黄金平衡线后，再写入该平台的预设构建器。
+// 参考 new_tigris / new_filebase 的调参注释，以及 spec 6.2.1 / 6.2.2 的实测表。
 impl XdriveConfig {
     /// 预设构建器：Cloudflare R2（首选高抗封锁 S3 兼容后端）
     pub fn new_cloudflare_r2(
