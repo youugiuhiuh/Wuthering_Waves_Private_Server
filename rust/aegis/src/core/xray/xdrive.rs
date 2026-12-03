@@ -300,8 +300,8 @@ impl XdriveConfig {
             // 端到端 A/B：2MB 分片比 1MB 少一半 PUT；256KB/512KB 明显更慢，8MB/16MB 开始回落。
             segment_bytes: Some(2 * 1024 * 1024),
             poll_interval_ms: Some(50),
-            // 空载 LIST ~86.4 万次/月；Tigris 免费 Class A 仅 1 万，超出 $0.005/千次。
-            max_poll_interval_ms: Some(3000),
+            // 300s 空载 LIST ≈ 8.64k/月，留在 Tigris 免费 Class A 1 万内；代价是空闲唤醒最长约 5 分钟。
+            max_poll_interval_ms: Some(300_000),
             flush_interval_ms: Some(30),
             // 活跃后保持 5s 的 50ms 轮询；冷启动 TTFB 从 2.06s 降到 0.66s（5s 空闲场景）。
             eager_window_ms: Some(5000),
@@ -2474,7 +2474,7 @@ bucket=my-backup-bucket
         assert!(!s3.path_style);
         assert_eq!(config.segment_bytes, Some(2 * 1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(3000));
+        assert_eq!(config.max_poll_interval_ms, Some(300_000));
         assert_eq!(config.flush_interval_ms, Some(30));
         assert_eq!(config.eager_window_ms, Some(5000));
         assert_eq!(config.concurrency, Some(16));
