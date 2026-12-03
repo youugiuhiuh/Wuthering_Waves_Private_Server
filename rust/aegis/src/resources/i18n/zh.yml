@@ -449,7 +449,7 @@ xray:
   xdrive_guide_aws_step2: "🟠 <b>第 2 步 / 共 4 步 (AWS S3)</b>\n✅ 区域已记录！\n\n👉 请输入您创建的 <b>存储桶名称 (Bucket)</b>："
   xdrive_guide_aws_step3: "🟠 <b>第 3 步 / 共 4 步 (AWS S3)</b>\n✅ 存储桶已记录！\n\n👉 请输入您的 <b>Access Key ID</b> (以 AKIA 开头的 20 位字符)："
   xdrive_guide_aws_step4: "🟠 <b>第 4 步 / 共 4 步 (AWS S3)</b>\n✅ Access Key 已记录！\n\n👉 请输入您的 <b>Secret Access Key</b> (40 位密钥)："
-  xdrive_guide_tigris_step1: "☁️ <b>XDRIVE Tigris 向导</b>\n• 5GB 免费空间 / 出站流量免费 / 中国大陆实测可直连\n• 接入点：https://t3.storage.dev | 区域：auto | Path-Style：关闭\n• 免费额度与信用卡要求以官网注册页为准\n\n📖 <b>开通指引：</b>\n1. 登录 https://console.tigris.dev/ 创建 Bucket\n2. 在 Access Keys 页面创建密钥，获取 <b>Access Key ID</b> 与 <b>Secret Access Key</b>\n\n👉 <b>第 1 步 / 共 3 步：</b>请输入您的 <b>存储桶名称 (Bucket)</b>："
+  xdrive_guide_tigris_step1: "☁️ <b>XDRIVE Tigris 向导</b>\n• 5GB 免费空间 / 出站流量免费 / 中国大陆实测可直连\n• 接入点：https://t3.storage.dev | 区域：auto | Path-Style：关闭\n• 免费额度：每月 10,000 Class A + 100,000 Class B；XDRIVE 的 LIST 算 Class A\n• 为留在免费额度内，空闲唤醒最长约 5 分钟；活跃时仍为 50ms 轮询\n\n📖 <b>开通指引（Bucket 与 Key 必须同账号）：</b>\n1. 登录 https://console.tigris.dev/，在<b>将要创建 Access Key 的同一个账号/组织</b>下创建 Bucket\n   ⚠️ 如果 Bucket 属于其他 Member，这个 Key 会 403；Member 不能给别人的 Bucket 授权\n2. 在 Access Keys 页面创建密钥，确保它对该 Bucket 有 <b>Read/Write/List</b> 权限（buckets_roles 或 IAM Policy）\n3. 复制 <b>Access Key ID</b> 与 <b>Secret Access Key</b>\n\n👉 <b>第 1 步 / 共 3 步：</b>请输入您的 <b>存储桶名称 (Bucket)</b>："
   xdrive_guide_tigris_step2: "☁️ <b>第 2 步 / 共 3 步 (Tigris)</b>\n✅ 存储桶已记录！\n\n👉 请输入您的 <b>Access Key ID</b>："
   xdrive_guide_tigris_step3: "☁️ <b>第 3 步 / 共 3 步 (Tigris)</b>\n✅ Access Key 已记录！\n\n👉 请输入您的 <b>Secret Access Key</b>："
 

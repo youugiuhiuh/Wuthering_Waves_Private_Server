@@ -38,6 +38,21 @@ pub struct S3Config {
     pub path_style: bool,
 }
 
+/// XDRIVE 流控参数速查（时间单位均为毫秒，`segment_bytes` 为字节）：
+///
+/// - `segment_bytes`：每个对象分片大小。越大 -> PUT 次数越少、单请求开销摊薄，
+///   但首包/尾包更粗；越小 -> 粒度更细，但 Class A（PUT/LIST）请求更多。
+/// - `poll_interval_ms`：活跃期的最小轮询间隔。越小延迟越低，LIST/Class A 越多。
+/// - `max_poll_interval_ms`：空闲期最大退避间隔。空闲时按 2 倍退避到此值；
+///   越大越省 LIST/Class A，但新连接唤醒越慢。
+/// - `flush_interval_ms`：写缓冲刷出周期。越小首包越快，但可能产生更多小对象。
+/// - `eager_window_ms`：活动结束后保持 `poll_interval_ms` 的窗口；窗口内不退避。
+/// - `concurrency`：并发 PUT/GET 槽位。提高吞吐，但增加内存、CPU、连接数和限流风险。
+/// - `hole_timeout_ms`：等待缺失分片的超时；超时判定对端丢包并报错。
+///
+/// 引擎还支持 `session_ttl_seconds`（默认 300s，会话/ring 的 TTL）、`template` 和 `xmux`；
+/// 这三个字段当前未在 `XdriveConfig` 中暴露。长连接或慢速链路需要更长的会话存活时间时，
+/// 可直接在 Xray 配置的 `xdriveSettings` 里设置 `sessionTtlSeconds`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdriveConfig {
@@ -271,15 +286,29 @@ impl XdriveConfig {
         secret_access_key: &str,
         folder: &str,
     ) -> Self {
-        Self::new_s3(
-            TIGRIS_S3_ENDPOINT,
-            "auto",
-            bucket,
-            access_key_id,
-            secret_access_key,
-            false,
-            folder,
-        )
+        let path_style = !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
+        Self {
+            service: XdriveService::S3,
+            remote_folder: folder.to_string(),
+            secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
+            s3: Some(S3Config {
+                endpoint: TIGRIS_S3_ENDPOINT.to_string(),
+                region: "auto".to_string(),
+                bucket: bucket.to_string(),
+                path_style,
+            }),
+            // 端到端 A/B：2MB 分片比 1MB 少一半 PUT；256KB/512KB 明显更慢，8MB/16MB 开始回落。
+            segment_bytes: Some(2 * 1024 * 1024),
+            poll_interval_ms: Some(50),
+            // 300s 空载 LIST ≈ 8.64k/月，留在 Tigris 免费 Class A 1 万内；代价是空闲唤醒最长约 5 分钟。
+            max_poll_interval_ms: Some(300_000),
+            flush_interval_ms: Some(30),
+            // 活跃后保持 5s 的 50ms 轮询；冷启动 TTFB 从 2.06s 降到 0.66s（5s 空闲场景）。
+            eager_window_ms: Some(5000),
+            // 端到端 A/B：2MB/c16 组合 10.24MB/s，1MB/c8 为 8.82MB/s；c32 开始回落。
+            concurrency: Some(16),
+            hole_timeout_ms: None,
+        }
     }
 
     /// 预设构建器：Filebase (较慢/实验性)
@@ -2443,6 +2472,12 @@ bucket=my-backup-bucket
         assert_eq!(s3.region, "auto");
         assert_eq!(s3.bucket, "my-tigris-bucket");
         assert!(!s3.path_style);
+        assert_eq!(config.segment_bytes, Some(2 * 1024 * 1024));
+        assert_eq!(config.poll_interval_ms, Some(50));
+        assert_eq!(config.max_poll_interval_ms, Some(300_000));
+        assert_eq!(config.flush_interval_ms, Some(30));
+        assert_eq!(config.eager_window_ms, Some(5000));
+        assert_eq!(config.concurrency, Some(16));
         assert!(config.validate().is_ok());
     }
 

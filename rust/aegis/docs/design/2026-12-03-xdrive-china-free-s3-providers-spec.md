@@ -128,9 +128,26 @@ S3Config { endpoint, region, bucket, path_style }
 
 | Provider | Endpoint | Region | Path-Style | 说明 |
 |---|---|---|---|---|
-| Tigris | `https://t3.storage.dev` | `auto` | `false` | 默认 virtual-hosted；桶名含点号时 `new_s3` 自动回退 path-style |
+| Tigris | `https://t3.storage.dev` | `auto` | `false` | 默认 virtual-hosted；非 DNS 桶名自动回退 path-style；预设参数见 6.2.1 |
 | Filebase | `https://s3.filebase.io` | `auto` | `true` | 单全球 endpoint，region 用 `auto` 签名 |
 | IBM COS | `https://s3.ap.cloud-object-storage.appdomain.cloud` | `ap` | `true` | 亚太跨区域 endpoint；如需固定区域可后续用自定义 S3 |
+
+#### 6.2.1 Tigris 预设调参
+
+基于 RackNerd（美国）同机、真实 XDRIVE 隧道（临时 server/client + SOCKS + 10MB 本地 HTTP 源）做单参数 A/B；每档 warm-up 1 次，测 3~5 次取中位数。
+
+| 参数 | 黄金值 | A/B 依据 |
+|---|---|---|
+| `segmentBytes` | **2MB** | 256KB 4.90 / 512KB 7.79 / 1MB 9.24 / 2MB 9.42 / 4MB 9.93 / 8MB 9.88 / 16MB 8.60 MB/s；2MB 的 TTFB 0.598s 最好，4MB 吞吐略高但 TTFB 0.858s |
+| `concurrency` | **16** | 2MB 下 c8 9.27 / c16 12.75 / c32 10.23 MB/s |
+| `flushIntervalMs` | **30ms** | 10/30/50/100ms 在噪声内；30ms 与 R2 一致，首包更低 |
+| `pollIntervalMs` | **50ms** | 20/50/100ms 的 bulk 吞吐都在 9–10MB/s；20ms 会翻倍 LIST 成本 |
+| `maxPollIntervalMs` | **300000ms** | 为留在免费额度内：空载 LIST ≈ 8.64k/月 < 10k；代价是空闲唤醒最长约 5 分钟。A/B 中 3000ms 的冷启动 TTFB 为 1.85s；300000ms 未做 5 分钟长空闲实测 |
+| `eagerWindowMs` | **5000ms** | warm 后空闲 5s 再取 1MB：1s 4.43s、3s 2.06s、5s 0.66s |
+
+最终组合 A/B：old（1MB/c8/eager3000）8.82MB/s / TTFB 0.803s；new（2MB/c16/eager5000）**10.24MB/s / 0.609s**（+16% / -24%）。这组 A/B 用 `maxPoll=3000ms` 测的是 bulk 吞吐；`maxPoll` 不影响活跃期吞吐，只影响空闲唤醒与 LIST 成本。
+
+> Tigris 免费额度是 **10k Class A + 100k Class B/月**，而 XDRIVE 的 LIST 走 Class A。本版默认 `maxPoll=300000ms`（5 分钟），空载 LIST ≈ 8.64k/月，留在免费额度内；代价是新连接在长时间空闲后最长约 5 分钟才被唤醒。若更看重响应速度，可把 `maxPollIntervalMs` 改回 3000ms（~86.4 万次/月，约 $4.3/月）或使用付费套餐。
 
 ### 6.3 向导流程
 
