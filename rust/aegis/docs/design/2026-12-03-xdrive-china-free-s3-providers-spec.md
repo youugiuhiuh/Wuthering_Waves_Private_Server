@@ -128,9 +128,24 @@ S3Config { endpoint, region, bucket, path_style }
 
 | Provider | Endpoint | Region | Path-Style | 说明 |
 |---|---|---|---|---|
-| Tigris | `https://t3.storage.dev` | `auto` | `false` | 默认 virtual-hosted；桶名含点号时 `new_s3` 自动回退 path-style |
+| Tigris | `https://t3.storage.dev` | `auto` | `false` | 默认 virtual-hosted；非 DNS 桶名自动回退 path-style；预设参数见 6.2.1 |
 | Filebase | `https://s3.filebase.io` | `auto` | `true` | 单全球 endpoint，region 用 `auto` 签名 |
 | IBM COS | `https://s3.ap.cloud-object-storage.appdomain.cloud` | `ap` | `true` | 亚太跨区域 endpoint；如需固定区域可后续用自定义 S3 |
+
+#### 6.2.1 Tigris 预设调参
+
+基于 RackNerd（美国）同机实测，Tigris 实际比 R2 更快（1MB PUT 128ms vs 427ms，GET 122ms vs 243ms）。预设采用：
+
+| 参数 | 值 | 依据 |
+|---|---|---|
+| `segmentBytes` | 1MB | 1MB/c8 吞吐优于 512KB/c16，且 PUT 次数减半 |
+| `pollIntervalMs` | 50ms | 活跃期低延迟 |
+| `maxPollIntervalMs` | 3000ms | 空闲 LIST ~86.4 万次/月；Tigris Class A 免费仅 1 万，超出 $0.005/千次 |
+| `flushIntervalMs` | 30ms | 与 R2 一致，降低首包延迟 |
+| `eagerWindowMs` | 3000ms | 活跃后 3s 保持 50ms 轮询 |
+| `concurrency` | 8 | 1MB/c8 实测 PUT 38.7MB/s、GET 37.5MB/s；c16 吞吐略高但延迟明显更差 |
+
+> Tigris 免费额度是 **10k Class A + 100k Class B/月**，而 XDRIVE 的 LIST 走 Class A。`maxPoll=3000ms` 的空载 LIST 已远超 1 万免费额度；若要严格零账单，需要把 `maxPollIntervalMs` 提到 ~300000ms（5 分钟）或使用付费套餐。
 
 ### 6.3 向导流程
 

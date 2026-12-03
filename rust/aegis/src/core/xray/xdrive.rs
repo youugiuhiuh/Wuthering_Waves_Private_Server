@@ -271,15 +271,28 @@ impl XdriveConfig {
         secret_access_key: &str,
         folder: &str,
     ) -> Self {
-        Self::new_s3(
-            TIGRIS_S3_ENDPOINT,
-            "auto",
-            bucket,
-            access_key_id,
-            secret_access_key,
-            false,
-            folder,
-        )
+        let path_style = !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
+        Self {
+            service: XdriveService::S3,
+            remote_folder: folder.to_string(),
+            secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
+            s3: Some(S3Config {
+                endpoint: TIGRIS_S3_ENDPOINT.to_string(),
+                region: "auto".to_string(),
+                bucket: bucket.to_string(),
+                path_style,
+            }),
+            // 实测 1MB 分片 + c8 的吞吐优于 512KB/c16，且 PUT 次数减半（Tigris Class A 计费）。
+            segment_bytes: Some(1024 * 1024),
+            poll_interval_ms: Some(50),
+            // 空载 LIST ~86.4 万次/月；Tigris 免费 Class A 仅 1 万，超出 $0.005/千次。
+            max_poll_interval_ms: Some(3000),
+            flush_interval_ms: Some(30),
+            eager_window_ms: Some(3000),
+            // 本机实测 1MB/c8：PUT ~38.7MB/s、GET ~37.5MB/s；c16 吞吐略高但延迟明显更差。
+            concurrency: Some(8),
+            hole_timeout_ms: None,
+        }
     }
 
     /// 预设构建器：Filebase (较慢/实验性)
@@ -2443,6 +2456,12 @@ bucket=my-backup-bucket
         assert_eq!(s3.region, "auto");
         assert_eq!(s3.bucket, "my-tigris-bucket");
         assert!(!s3.path_style);
+        assert_eq!(config.segment_bytes, Some(1024 * 1024));
+        assert_eq!(config.poll_interval_ms, Some(50));
+        assert_eq!(config.max_poll_interval_ms, Some(3000));
+        assert_eq!(config.flush_interval_ms, Some(30));
+        assert_eq!(config.eager_window_ms, Some(3000));
+        assert_eq!(config.concurrency, Some(8));
         assert!(config.validate().is_ok());
     }
 
