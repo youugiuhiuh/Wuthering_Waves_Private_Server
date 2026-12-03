@@ -47,14 +47,13 @@ pub struct S3Config {
 /// - `eager_window_ms`：活动结束后保持 `poll_interval_ms` 的窗口；窗口内不退避。
 /// - `concurrency`：并发 PUT/GET 槽位。提高吞吐，但增加内存、CPU、连接数和限流风险。
 /// - `hole_timeout_ms`：等待缺失分片的超时；超时判定对端丢包并报错。
+/// - `session_ttl_seconds`：会话/ring 的 TTL，同时是 `collectLoop` 间隔（TTL/2）的基准；
+///   调大省空闲 LIST，但废弃会话回收变慢。
 ///
-/// 引擎在参数面只多一个 `session_ttl_seconds`（默认 300s，会话/ring 的 TTL），当前未在
-/// `XdriveConfig` 中暴露；需要更长的会话存活时间时，可直接在 Xray 配置的
-/// `xdriveSettings` 里设置 `sessionTtlSeconds`。
-///
-/// 它同时决定 `collectLoop`（清理废弃会话）的轮询间隔 `sessionTTL/2`，因此也是空闲期
-/// LIST 次数的地板：300s 对应 17,280 次/月，预算 1 万次/月的免费档（10k 级）无论把
-/// `max_poll_interval_ms` 取多大都跑不进去。代价是废弃会话要等 TTL 才回收。
+/// 引擎的标量参数已全部暴露，其中 `session_ttl_seconds` 是本次新增的一个：它决定会话/ring 存活
+/// 时间，并直接决定 `collectLoop`（清理废弃会话）的轮询间隔 `sessionTTL/2`，因此也是
+/// 空闲期 LIST 次数的地板：300s 对应 17,280 次/月，预算 1 万次/月的免费档（10k 级）
+/// 无论把 `max_poll_interval_ms` 取多大都跑不进去；调大则以废弃会话回收延迟换额度。
 ///
 /// 另有 `xmux`（嵌套的连接复用策略对象，非标量参数）未暴露；而 `template` 不是参数，
 /// 它是与 `s3` 并列的后端类型（OneDrive 就是序列化后改写成 `service: template` 注入的）。
@@ -80,6 +79,10 @@ pub struct XdriveConfig {
     pub concurrency: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hole_timeout_ms: Option<u32>,
+    /// 会话/ring 的 TTL（秒），同时决定 `collectLoop` 的轮询间隔 = TTL/2。
+    /// 未设置时引擎默认 300s（= 17,280 次 LIST/月 的空闲地板）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_ttl_seconds: Option<u32>,
 }
 
 // 新增云存储平台时，不要直接把 new_s3() 的通用默认值当成最终参数。务必：
@@ -136,6 +139,7 @@ impl XdriveConfig {
             eager_window_ms: Some(3000),       // 3秒积极突发窗口，一旦唤醒即刻满血极速传输
             concurrency: Some(16),             // 16 适度并发 (避免触发 R2 429 限流与 TCP 队头阻塞)
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -199,6 +203,7 @@ impl XdriveConfig {
             eager_window_ms: Some(2000),
             concurrency: Some(16),
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -231,6 +236,7 @@ impl XdriveConfig {
             eager_window_ms: Some(2000),
             concurrency: Some(8),
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -262,6 +268,7 @@ impl XdriveConfig {
             eager_window_ms: Some(1500),      // 1.5s 积极轮询窗口
             concurrency: Some(4),             // 4 并发读写槽 (实测吞吐提升至 2.35 Mbps)
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -293,6 +300,7 @@ impl XdriveConfig {
             // 50MB A/B：c8 ~18.9MB/s，c16 ~18.4MB/s，c32 ~17.5MB/s。
             concurrency: Some(8),
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -343,6 +351,7 @@ impl XdriveConfig {
             eager_window_ms: Some(2000),
             concurrency: Some(8),
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -369,6 +378,7 @@ impl XdriveConfig {
             eager_window_ms: Some(10000), // 10s
             concurrency: Some(64),
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         }
     }
 
@@ -405,6 +415,7 @@ impl XdriveConfig {
             eager_window_ms: Some(5000),  // 5s 积极轮询窗口
             concurrency: Some(2),         // 2 并发槽（防目录锁与 429 限流）
             hole_timeout_ms: Some(60000), // 60s 乱序空洞容忍上限
+            session_ttl_seconds: None,
         }
     }
 
@@ -557,6 +568,7 @@ impl XdriveConfig {
                     eager_window_ms: Some(2000),
                     concurrency: Some(8),
                     hole_timeout_ms: None,
+                    session_ttl_seconds: None,
                 };
                 config.validate()?;
                 Ok(config)
@@ -594,6 +606,7 @@ impl XdriveConfig {
                     eager_window_ms: Some(2000),
                     concurrency: Some(8),
                     hole_timeout_ms: None,
+                    session_ttl_seconds: None,
                 };
                 config.validate()?;
                 Ok(config)
@@ -652,6 +665,7 @@ impl XdriveConfig {
                     eager_window_ms: Some(2000),
                     concurrency: Some(8),
                     hole_timeout_ms: None,
+                    session_ttl_seconds: None,
                 };
                 config.validate()?;
                 Ok(config)
@@ -1679,6 +1693,7 @@ mod tests {
             eager_window_ms: None,
             concurrency: None,
             hole_timeout_ms: None,
+            session_ttl_seconds: None,
         };
         assert!(config.validate().is_err());
     }

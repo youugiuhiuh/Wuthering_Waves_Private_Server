@@ -898,6 +898,7 @@ impl ConfigManager {
             ("eagerWindowMs", xdrive.eager_window_ms),
             ("concurrency", xdrive.concurrency),
             ("holeTimeoutMs", xdrive.hole_timeout_ms),
+            ("sessionTtlSeconds", xdrive.session_ttl_seconds),
         ] {
             if let Some(v) = value {
                 tuning.insert(key.to_string(), json!(v));
@@ -1660,6 +1661,66 @@ mod tests {
         assert_eq!(extra["flushIntervalMs"], 30);
         assert_eq!(extra["eagerWindowMs"], 3000);
         assert_eq!(extra["concurrency"], 16);
+    }
+
+    #[test]
+    fn test_xdrive_session_ttl_seconds_is_exposed() {
+        use crate::core::xray::xdrive::XdriveConfig;
+        use percent_encoding::percent_decode_str;
+
+        let mut xdrive =
+            XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "aegis-xdrive");
+        xdrive.session_ttl_seconds = Some(3600);
+
+        // 1) 进 xdriveSettings（引擎读的就是这个字段名）
+        let inbound = ConfigManager::build_xdrive_vless_inbound(
+            "test",
+            "test-uuid",
+            "admin@aegis",
+            10086,
+            &xdrive,
+            "test-key",
+        );
+        assert_eq!(
+            inbound["streamSettings"]["xdriveSettings"]["sessionTtlSeconds"],
+            3600
+        );
+
+        // 2) 进分享链接 extra（客户端只从 extra 读流控字段）
+        let link = ConfigManager::generate_xdrive_client_link(
+            "test-uuid-xdrive",
+            "admin@aegis",
+            10086,
+            &xdrive,
+            "test-encryption-key",
+        );
+        let encoded = link
+            .split("&extra=")
+            .nth(1)
+            .expect("XDRIVE 分享链接必须携带 extra")
+            .split('#')
+            .next()
+            .unwrap();
+        let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
+        let extra: Value = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(extra["sessionTtlSeconds"], 3600);
+
+        // 3) 不设置时两个位置都不得出现，交给引擎默认 300s
+        let plain = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "aegis-xdrive");
+        let inbound = ConfigManager::build_xdrive_vless_inbound(
+            "test",
+            "test-uuid",
+            "admin@aegis",
+            10086,
+            &plain,
+            "test-key",
+        );
+        assert!(
+            inbound["streamSettings"]["xdriveSettings"]
+                .get("sessionTtlSeconds")
+                .is_none(),
+            "未设置 session_ttl_seconds 时不得写入，保持引擎默认 300s"
+        );
     }
 
     #[test]
