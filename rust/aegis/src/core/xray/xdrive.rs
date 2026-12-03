@@ -318,15 +318,27 @@ impl XdriveConfig {
         secret_access_key: &str,
         folder: &str,
     ) -> Self {
-        Self::new_s3(
-            FILEBASE_S3_ENDPOINT,
-            "auto",
-            bucket,
-            access_key_id,
-            secret_access_key,
-            true,
-            folder,
-        )
+        Self {
+            service: XdriveService::S3,
+            remote_folder: folder.to_string(),
+            secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
+            s3: Some(S3Config {
+                endpoint: FILEBASE_S3_ENDPOINT.to_string(),
+                region: "auto".to_string(),
+                bucket: bucket.to_string(),
+                path_style: true,
+            }),
+            // 50MB 端到端 A/B：4MB 分片 ~19MB/s；1MB 只有 ~10MB/s，8MB/16MB 开始回落。
+            segment_bytes: Some(4 * 1024 * 1024),
+            poll_interval_ms: Some(50),
+            max_poll_interval_ms: Some(3000),
+            flush_interval_ms: Some(30),
+            // 冷启动：eager 5s 的 1MB TTFB 0.66s，3s 为 2.43s，1s 为 4.72s。
+            eager_window_ms: Some(5000),
+            // 50MB A/B：c8 ~18.9MB/s，c16 ~18.4MB/s，c32 ~17.5MB/s。
+            concurrency: Some(8),
+            hole_timeout_ms: None,
+        }
     }
 
     /// 预设构建器：IBM Cloud Object Storage (较慢/实验性，ap 区域)
@@ -2512,6 +2524,12 @@ bucket=my-backup-bucket
         assert_eq!(s3.region, "auto");
         assert_eq!(s3.bucket, "my-filebase-bucket");
         assert!(s3.path_style);
+        assert_eq!(config.segment_bytes, Some(4 * 1024 * 1024));
+        assert_eq!(config.poll_interval_ms, Some(50));
+        assert_eq!(config.max_poll_interval_ms, Some(3000));
+        assert_eq!(config.flush_interval_ms, Some(30));
+        assert_eq!(config.eager_window_ms, Some(5000));
+        assert_eq!(config.concurrency, Some(8));
         assert!(config.validate().is_ok());
     }
 
