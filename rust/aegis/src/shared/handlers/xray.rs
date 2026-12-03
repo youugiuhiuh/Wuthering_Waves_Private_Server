@@ -810,20 +810,12 @@ async fn handle_xdrive_region_submenu(event: &CallbackEvent, region: &str) -> Ha
                     data: "u_xdrive_p:r2".into(),
                 }],
                 vec![InlineButton {
-                    text: t!("xray.xdrive_btn_4everland").into(),
-                    data: "u_xdrive_p:4everland".into(),
-                }],
-                vec![InlineButton {
                     text: t!("xray.xdrive_btn_b2").into(),
                     data: "u_xdrive_p:b2".into(),
                 }],
                 vec![InlineButton {
                     text: t!("xray.xdrive_btn_onedrive").into(),
                     data: "u_xdrive_p:onedrive".into(),
-                }],
-                vec![InlineButton {
-                    text: t!("xray.xdrive_btn_tigris").into(),
-                    data: "u_xdrive_p:tigris".into(),
                 }],
                 vec![InlineButton {
                     text: t!("xray.xdrive_btn_filebase").into(),
@@ -921,13 +913,11 @@ async fn handle_xdrive_provider_prompt(
         "aws" => t!("xray.xdrive_guide_aws_step1"),
         "oracle" => t!("xray.xdrive_guide_oracle_step1"),
         "b2" => t!("xray.xdrive_guide_b2_step1"),
-        "4everland" => t!("xray.xdrive_guide_4everland_step1"),
         "r2" | "cn" => t!("xray.xdrive_guide_cn_step1"),
         "onedrive" => t!("xray.xdrive_guide_onedrive_step1"),
         "gdrive" | "google-drive" => t!("xray.xdrive_guide_gdrive_step1"),
         "ru" | "yandex" => t!("xray.xdrive_guide_ru_step1"),
         "ir" | "arvan" => t!("xray.xdrive_guide_ir_step1"),
-        "tigris" => t!("xray.xdrive_guide_tigris_step1"),
         "filebase" => t!("xray.xdrive_guide_filebase_step1"),
         "ibm" => t!("xray.xdrive_guide_ibm_step1"),
         _ => t!("xray.xdrive_guide_custom_step1"),
@@ -4402,10 +4392,8 @@ mod tests {
                 "cn",
                 vec![
                     "u_xdrive_p:r2",
-                    "u_xdrive_p:4everland",
                     "u_xdrive_p:b2",
                     "u_xdrive_p:onedrive",
-                    "u_xdrive_p:tigris",
                     "u_xdrive_p:filebase",
                     "u_xdrive_p:ibm",
                     "u_xdrive_r:menu",
@@ -4455,10 +4443,8 @@ mod tests {
                 "u_xdrive_r:cn",
                 vec![
                     "u_xdrive_p:r2",
-                    "u_xdrive_p:4everland",
                     "u_xdrive_p:b2",
                     "u_xdrive_p:onedrive",
-                    "u_xdrive_p:tigris",
                     "u_xdrive_p:filebase",
                     "u_xdrive_p:ibm",
                     "u_xdrive_r:menu",
@@ -4578,12 +4564,8 @@ mod tests {
     fn test_xdrive_new_free_providers_i18n_keys() {
         for locale in ["zh", "en", "ja"] {
             for key in [
-                "xray.xdrive_btn_tigris",
                 "xray.xdrive_btn_filebase",
                 "xray.xdrive_btn_ibm",
-                "xray.xdrive_guide_tigris_step1",
-                "xray.xdrive_guide_tigris_step2",
-                "xray.xdrive_guide_tigris_step3",
                 "xray.xdrive_guide_filebase_step1",
                 "xray.xdrive_guide_filebase_step2",
                 "xray.xdrive_guide_filebase_step3",

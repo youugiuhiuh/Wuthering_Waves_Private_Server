@@ -1656,7 +1656,7 @@ mod tests {
 
         assert_eq!(extra["segmentBytes"], 524288);
         assert_eq!(extra["pollIntervalMs"], 50);
-        assert_eq!(extra["maxPollIntervalMs"], 4000);
+        assert_eq!(extra["maxPollIntervalMs"], 15000);
         assert_eq!(extra["flushIntervalMs"], 30);
         assert_eq!(extra["eagerWindowMs"], 3000);
         assert_eq!(extra["concurrency"], 16);

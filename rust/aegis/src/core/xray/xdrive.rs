@@ -8,8 +8,6 @@ pub const ONEDRIVE_DEFAULT_CLIENT_ID: &str = "b15665d9-eda6-4092-8539-0eec376afd
 /// rclone 默认公开 Client Secret（解密值）
 pub const ONEDRIVE_DEFAULT_CLIENT_SECRET: &str = "qtyfaBBYA403=unZUP40~_#";
 
-/// Tigris Data 免费 S3 兼容端点
-pub const TIGRIS_S3_ENDPOINT: &str = "https://t3.storage.dev";
 /// Filebase 免费 S3 兼容端点
 pub const FILEBASE_S3_ENDPOINT: &str = "https://s3.filebase.io";
 /// IBM Cloud Object Storage（ap 区域）端点
@@ -82,7 +80,7 @@ pub struct XdriveConfig {
 // 2. 用真实 XDRIVE 隧道做单参数 A/B：segmentBytes、concurrency、flushInterval、
 //    pollInterval、maxPollInterval、eagerWindow；
 // 3. 以「吞吐 + TTFB + 请求/带宽成本」选出黄金平衡线后，再写入该平台的预设构建器。
-// 参考 new_tigris / new_filebase 的调参注释，以及 spec 6.2.1 / 6.2.2 的实测表。
+// 参考 new_filebase 的调参注释，以及 spec 6.2.1 / 6.2.2 的实测表。
 impl XdriveConfig {
     /// 预设构建器：Cloudflare R2（首选高抗封锁 S3 兼容后端）
     pub fn new_cloudflare_r2(
@@ -126,37 +124,10 @@ impl XdriveConfig {
             }),
             segment_bytes: Some(512 * 1024), // 512KB 黄金平衡分片 (避免小分片导致的 API 往返与签名开销膨胀)
             poll_interval_ms: Some(50),      // 50ms 稳健轮询 (匹配边缘网络常规延迟，避免空轮询风暴)
-            max_poll_interval_ms: Some(4000), // 4秒空闲退避 (整月空载仅 ~64.8 万次 Class A 操作，远低于 R2 100 万次上限，留足 35+ 万次裕量给数据传输，实现全年永久 100% 稳定免费零扣费)
-            flush_interval_ms: Some(30),      // 30ms 快速刷出 (避免高频生成几字节碎片对象)
-            eager_window_ms: Some(3000),      // 3秒积极突发窗口，一旦唤醒即刻满血极速传输
-            concurrency: Some(16),            // 16 适度并发 (避免触发 R2 429 限流与 TCP 队头阻塞)
-            hole_timeout_ms: None,
-        }
-    }
-
-    /// 预设构建器：4EVERLAND (Web3 S3 去中心化存储，Cloudflare Anycast 全球 CDN 直连)
-    pub fn new_4everland(
-        bucket: &str,
-        access_key_id: &str,
-        secret_access_key: &str,
-        folder: &str,
-    ) -> Self {
-        Self {
-            service: XdriveService::S3,
-            remote_folder: folder.trim_matches('/').to_string(),
-            secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
-            s3: Some(S3Config {
-                endpoint: "https://endpoint.4everland.co".to_string(),
-                region: "us-east-1".to_string(),
-                bucket: bucket.to_string(),
-                path_style: true,
-            }),
-            segment_bytes: Some(512 * 1024), // 512KB 黄金平衡分片
-            poll_interval_ms: Some(40),      // 40ms 极速轮询
-            max_poll_interval_ms: Some(400), // 400ms 退避
-            flush_interval_ms: Some(30),     // 30ms 快速刷出
-            eager_window_ms: Some(1500),     // 1.5s 积极轮询窗口
-            concurrency: Some(16),           // 16 高速并发
+            max_poll_interval_ms: Some(15000), // 15秒空闲退避 (实测：空闲只有 acceptLoop + 2×walReader 三个轮询循环，每次静默→活动要付 ~300 次 LIST；15s 封顶把整月空载压到 ~19 万次 Class A，占 R2 100 万额度 19%，留 ~6.9 小时/月 活跃传输)
+            flush_interval_ms: Some(30),       // 30ms 快速刷出 (避免高频生成几字节碎片对象)
+            eager_window_ms: Some(3000),       // 3秒积极突发窗口，一旦唤醒即刻满血极速传输
+            concurrency: Some(16),             // 16 适度并发 (避免触发 R2 429 限流与 TCP 队头阻塞)
             hole_timeout_ms: None,
         }
     }
@@ -215,7 +186,8 @@ impl XdriveConfig {
             }),
             segment_bytes: Some(1024 * 1024),
             poll_interval_ms: Some(50),
-            max_poll_interval_ms: Some(2000),
+            // AWS 按次收费且无长期免费额度：2s 退避＝整月 131 万次 LIST≈$6.5；60s 降到 6 万次≈$0.3，冷启动最长 60s。
+            max_poll_interval_ms: Some(60_000),
             flush_interval_ms: Some(50),
             eager_window_ms: Some(2000),
             concurrency: Some(16),
@@ -246,7 +218,8 @@ impl XdriveConfig {
             }),
             segment_bytes: Some(1024 * 1024),
             poll_interval_ms: Some(50),
-            max_poll_interval_ms: Some(2000),
+            // Always Free 只有 5 万次 API/月，2s 退避＝131 万次（26 倍超标）；300s 压到 2.6 万次留在额度内。
+            max_poll_interval_ms: Some(300_000),
             flush_interval_ms: Some(50),
             eager_window_ms: Some(2000),
             concurrency: Some(8),
@@ -285,38 +258,6 @@ impl XdriveConfig {
         }
     }
 
-    /// 预设构建器：Tigris Data (免费 S3 兼容，推荐)
-    pub fn new_tigris(
-        bucket: &str,
-        access_key_id: &str,
-        secret_access_key: &str,
-        folder: &str,
-    ) -> Self {
-        let path_style = !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
-        Self {
-            service: XdriveService::S3,
-            remote_folder: folder.to_string(),
-            secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
-            s3: Some(S3Config {
-                endpoint: TIGRIS_S3_ENDPOINT.to_string(),
-                region: "auto".to_string(),
-                bucket: bucket.to_string(),
-                path_style,
-            }),
-            // 端到端 A/B：2MB 分片比 1MB 少一半 PUT；256KB/512KB 明显更慢，8MB/16MB 开始回落。
-            segment_bytes: Some(2 * 1024 * 1024),
-            poll_interval_ms: Some(50),
-            // 300s 空载 LIST ≈ 8.64k/月，留在 Tigris 免费 Class A 1 万内；代价是空闲唤醒最长约 5 分钟。
-            max_poll_interval_ms: Some(300_000),
-            flush_interval_ms: Some(30),
-            // 活跃后保持 5s 的 50ms 轮询；冷启动 TTFB 从 2.06s 降到 0.66s（5s 空闲场景）。
-            eager_window_ms: Some(5000),
-            // 端到端 A/B：2MB/c16 组合 10.24MB/s，1MB/c8 为 8.82MB/s；c32 开始回落。
-            concurrency: Some(16),
-            hole_timeout_ms: None,
-        }
-    }
-
     /// 预设构建器：Filebase (较慢/实验性)
     pub fn new_filebase(
         bucket: &str,
@@ -337,7 +278,8 @@ impl XdriveConfig {
             // 50MB 端到端 A/B：4MB 分片 ~19MB/s；1MB 只有 ~10MB/s，8MB/16MB 开始回落。
             segment_bytes: Some(4 * 1024 * 1024),
             poll_interval_ms: Some(50),
-            max_poll_interval_ms: Some(3000),
+            // 免费档只含 10 万 Class A/月：3s 退避＝88 万次（8.8 倍超标）；60s 压到 6 万次（占 60%）。
+            max_poll_interval_ms: Some(60_000),
             flush_interval_ms: Some(30),
             // 冷启动：eager 5s 的 1MB TTFB 0.66s，3s 为 2.43s，1s 为 4.72s。
             eager_window_ms: Some(5000),
@@ -602,7 +544,8 @@ impl XdriveConfig {
                     }),
                     segment_bytes: Some(1024 * 1024),
                     poll_interval_ms: Some(50),
-                    max_poll_interval_ms: Some(2000),
+                    // 免费额度只有 1 万 PUT/LIST/月：2s 退避＝131 万次（131 倍超标）；300s 压到 2.6 万（引擎 collectLoop 地板 1.7 万，已无法再降）。
+                    max_poll_interval_ms: Some(300_000),
                     flush_interval_ms: Some(50),
                     eager_window_ms: Some(2000),
                     concurrency: Some(8),
@@ -638,7 +581,8 @@ impl XdriveConfig {
                     }),
                     segment_bytes: Some(1024 * 1024),
                     poll_interval_ms: Some(50),
-                    max_poll_interval_ms: Some(2000),
+                    // 免费额度未公开（官网无公开 pricing）：2s 退避＝131 万次/月，按“任何免费档都承受不了”取 300s 压到 2.6 万。
+                    max_poll_interval_ms: Some(300_000),
                     flush_interval_ms: Some(50),
                     eager_window_ms: Some(2000),
                     concurrency: Some(8),
@@ -664,21 +608,6 @@ impl XdriveConfig {
                 };
 
                 let config = Self::new_cloudflare_r2(account_id, bucket, ak, sk, folder);
-                config.validate()?;
-                Ok(config)
-            }
-            "4everland" => {
-                if lines.len() < 3 {
-                    bail!(
-                        "4EVERLAND 向导至少需要 3 行参数：Bucket名称、AccessKeyID、SecretAccessKey"
-                    );
-                }
-                let bucket = lines[0];
-                let ak = lines[1];
-                let sk = lines[2];
-                let folder = if lines.len() > 3 { lines[3] } else { "tunnel" };
-
-                let config = Self::new_4everland(bucket, ak, sk, folder);
                 config.validate()?;
                 Ok(config)
             }
@@ -1666,7 +1595,7 @@ mod tests {
         assert!(s3.path_style);
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.segment_bytes, Some(512 * 1024));
-        assert_eq!(config.max_poll_interval_ms, Some(4000));
+        assert_eq!(config.max_poll_interval_ms, Some(15000));
         assert_eq!(config.flush_interval_ms, Some(30));
         assert_eq!(config.eager_window_ms, Some(3000));
         assert_eq!(config.concurrency, Some(16));
@@ -1685,7 +1614,7 @@ mod tests {
         assert_eq!(config.segment_bytes, Some(524288));
         assert_eq!(config.concurrency, Some(16));
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(4000));
+        assert_eq!(config.max_poll_interval_ms, Some(15000));
         assert_eq!(config.flush_interval_ms, Some(30));
         assert_eq!(config.eager_window_ms, Some(3000));
         assert!(config.validate().is_ok());
@@ -1709,7 +1638,7 @@ mod tests {
         assert_eq!(config_url.segment_bytes, Some(524288));
         assert_eq!(config_url.concurrency, Some(16));
         assert_eq!(config_url.poll_interval_ms, Some(50));
-        assert_eq!(config_url.max_poll_interval_ms, Some(4000));
+        assert_eq!(config_url.max_poll_interval_ms, Some(15000));
         assert_eq!(config_url.flush_interval_ms, Some(30));
         assert_eq!(config_url.eager_window_ms, Some(3000));
         assert!(config_url.validate().is_ok());
@@ -1785,7 +1714,7 @@ mod tests {
         assert_eq!(s3.bucket, "my-yandex-bucket");
         assert!(s3.path_style);
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(2000));
+        assert_eq!(config.max_poll_interval_ms, Some(300_000));
         assert_eq!(config.flush_interval_ms, Some(50));
         assert_eq!(config.eager_window_ms, Some(2000));
         assert_eq!(config.concurrency, Some(8));
@@ -1800,7 +1729,7 @@ mod tests {
         assert_eq!(s3.endpoint, "https://s3.ir-thr-at1.arvanstorage.ir");
         assert_eq!(s3.region, "ir-thr-at1");
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(2000));
+        assert_eq!(config.max_poll_interval_ms, Some(300_000));
         assert_eq!(config.flush_interval_ms, Some(50));
         assert_eq!(config.eager_window_ms, Some(2000));
         assert_eq!(config.concurrency, Some(8));
@@ -1815,7 +1744,7 @@ mod tests {
         assert_eq!(s3.region, "auto");
         assert_eq!(s3.bucket, "r2-bucket");
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(4000));
+        assert_eq!(config.max_poll_interval_ms, Some(15000));
         assert_eq!(config.flush_interval_ms, Some(30));
         assert_eq!(config.eager_window_ms, Some(3000));
         assert_eq!(config.concurrency, Some(16));
@@ -1965,27 +1894,6 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         // remote_folder 为空
         let config3 = XdriveConfig::new_google_drive("cid", "secret", "refresh", "   ");
         assert!(config3.validate().is_err());
-    }
-
-    #[test]
-    fn test_valid_4everland_preset() {
-        let config = XdriveConfig::new_4everland("my-bucket", "test-ak", "test-sk", "/tunnel/");
-
-        assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "tunnel");
-        assert_eq!(config.secrets, vec!["test-ak", "test-sk"]);
-        let s3 = config.s3.as_ref().unwrap();
-        assert_eq!(s3.endpoint, "https://endpoint.4everland.co");
-        assert_eq!(s3.region, "us-east-1");
-        assert_eq!(s3.bucket, "my-bucket");
-        assert!(s3.path_style);
-        assert_eq!(config.segment_bytes, Some(512 * 1024));
-        assert_eq!(config.poll_interval_ms, Some(40));
-        assert_eq!(config.max_poll_interval_ms, Some(400));
-        assert_eq!(config.flush_interval_ms, Some(30));
-        assert_eq!(config.eager_window_ms, Some(1500));
-        assert_eq!(config.concurrency, Some(16));
-        assert!(config.validate().is_ok());
     }
 
     #[test]
@@ -2220,7 +2128,7 @@ FOLDER_ID = folder_abc_123
         assert!(!s3.path_style);
         assert_eq!(config.segment_bytes, Some(1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(2000));
+        assert_eq!(config.max_poll_interval_ms, Some(60_000));
         assert_eq!(config.flush_interval_ms, Some(50));
         assert_eq!(config.eager_window_ms, Some(2000));
         assert_eq!(config.concurrency, Some(16));
@@ -2304,7 +2212,7 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
         assert!(s3.path_style);
         assert_eq!(config.segment_bytes, Some(1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(2000));
+        assert_eq!(config.max_poll_interval_ms, Some(300_000));
         assert_eq!(config.flush_interval_ms, Some(50));
         assert_eq!(config.eager_window_ms, Some(2000));
         assert_eq!(config.concurrency, Some(8));
@@ -2475,46 +2383,6 @@ bucket=my-backup-bucket
     }
 
     #[test]
-    fn test_new_tigris() {
-        let config = XdriveConfig::new_tigris(
-            "my-tigris-bucket",
-            "tid_access_key",
-            "tid_secret_key",
-            "tigris-folder",
-        );
-        assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "tigris-folder");
-        assert_eq!(config.secrets, vec!["tid_access_key", "tid_secret_key"]);
-        let s3 = config.s3.as_ref().expect("s3 config must be set");
-        assert_eq!(s3.endpoint, TIGRIS_S3_ENDPOINT);
-        assert_eq!(s3.region, "auto");
-        assert_eq!(s3.bucket, "my-tigris-bucket");
-        assert!(!s3.path_style);
-        assert_eq!(config.segment_bytes, Some(2 * 1024 * 1024));
-        assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(300_000));
-        assert_eq!(config.flush_interval_ms, Some(30));
-        assert_eq!(config.eager_window_ms, Some(5000));
-        assert_eq!(config.concurrency, Some(16));
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_new_tigris_dotted_bucket_falls_back_to_path_style() {
-        let config = XdriveConfig::new_tigris(
-            "my.bucket",
-            "tid_access_key",
-            "tid_secret_key",
-            "tigris-folder",
-        );
-        let s3 = config.s3.expect("s3 config must be set");
-        assert!(
-            s3.path_style,
-            "Bucket with a dot must automatically fallback to path_style = true"
-        );
-    }
-
-    #[test]
     fn test_new_filebase() {
         let config = XdriveConfig::new_filebase(
             "my-filebase-bucket",
@@ -2532,7 +2400,7 @@ bucket=my-backup-bucket
         assert!(s3.path_style);
         assert_eq!(config.segment_bytes, Some(4 * 1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
-        assert_eq!(config.max_poll_interval_ms, Some(3000));
+        assert_eq!(config.max_poll_interval_ms, Some(60_000));
         assert_eq!(config.flush_interval_ms, Some(30));
         assert_eq!(config.eager_window_ms, Some(5000));
         assert_eq!(config.concurrency, Some(8));

@@ -1,5 +1,7 @@
 # SPEC: XDRIVE 中国区新增 3 个海外免费 S3 后端 — V1
 
+> **状态更新（2026-12）**：`tigris` 已从代码移除。其免费额度只有 10,000 Class A/月，而 XDRIVE 引擎写死的 `collectLoop`（`sessionTTL/2` = 150s）本身就有 17,280 次/月 LIST，无论 `maxPollIntervalMs` 取多大都必然超额，无法在免费档内运行。`filebase` 与 `ibm` 保留。
+
 ## 1. Objective (目标与背景)
 
 在 `rust/aegis` 的 XDRIVE 中国区菜单中新增 3 个「外国公司、永久免费、中国大陆实测可直连」的 S3 兼容后端：

@@ -696,12 +696,6 @@ fn build_preset_xdrive_config(
     secret_key: &str,
 ) -> Option<XdriveConfig> {
     match region {
-        "tigris" => Some(XdriveConfig::new_tigris(
-            bucket,
-            access_key,
-            secret_key,
-            "aegis-xdrive",
-        )),
         "filebase" => Some(XdriveConfig::new_filebase(
             bucket,
             access_key,
@@ -1412,14 +1406,12 @@ async fn handle_xdrive_wizard_input(
 
             session.step = XdriveWizardStep::AccessKey;
             let prompt = match session.region.as_str() {
-                "4everland" => t!("xray.xdrive_guide_4everland_step2"),
                 "aws" => t!("xray.xdrive_guide_aws_step3"),
                 "oracle" => t!("xray.xdrive_guide_oracle_step4"),
                 "b2" => t!("xray.xdrive_guide_b2_step3"),
                 "cn" | "r2" => t!("xray.xdrive_guide_cn_step3"),
                 "ru" | "yandex" => t!("xray.xdrive_guide_ru_step2"),
                 "ir" | "arvan" => t!("xray.xdrive_guide_ir_step2"),
-                "tigris" => t!("xray.xdrive_guide_tigris_step2"),
                 "filebase" => t!("xray.xdrive_guide_filebase_step2"),
                 "ibm" => t!("xray.xdrive_guide_ibm_step2"),
                 _ => t!("xray.xdrive_guide_custom_step4"),
@@ -1453,14 +1445,12 @@ async fn handle_xdrive_wizard_input(
             session.access_key = Some(raw_input.to_string());
             session.step = XdriveWizardStep::SecretKey;
             let prompt = match session.region.as_str() {
-                "4everland" => t!("xray.xdrive_guide_4everland_step3"),
                 "aws" => t!("xray.xdrive_guide_aws_step4"),
                 "oracle" => t!("xray.xdrive_guide_oracle_step5"),
                 "b2" => t!("xray.xdrive_guide_b2_step4"),
                 "cn" | "r2" => t!("xray.xdrive_guide_cn_step4"),
                 "ru" | "yandex" => t!("xray.xdrive_guide_ru_step3"),
                 "ir" | "arvan" => t!("xray.xdrive_guide_ir_step3"),
-                "tigris" => t!("xray.xdrive_guide_tigris_step3"),
                 "filebase" => t!("xray.xdrive_guide_filebase_step3"),
                 "ibm" => t!("xray.xdrive_guide_ibm_step3"),
                 _ => t!("xray.xdrive_guide_custom_step5"),
@@ -1480,12 +1470,6 @@ async fn handle_xdrive_wizard_input(
             session.secret_key = Some(raw_input.to_string());
 
             let cfg = match session.region.as_str() {
-                "4everland" => {
-                    let bucket = session.bucket.as_deref().unwrap_or_default();
-                    let ak = session.access_key.as_deref().unwrap_or_default();
-                    let sk = session.secret_key.as_deref().unwrap_or_default();
-                    XdriveConfig::new_4everland(bucket, ak, sk, "tunnel")
-                }
                 "aws" => {
                     let region = session.s3_region.as_deref().unwrap_or("us-east-1");
                     let bucket = session.bucket.as_deref().unwrap_or_default();
@@ -1553,7 +1537,7 @@ async fn handle_xdrive_wizard_input(
                         "aegis-xdrive",
                     )
                 }
-                "tigris" | "filebase" | "ibm" => {
+                "filebase" | "ibm" => {
                     let bucket = session.bucket.as_deref().unwrap_or_default();
                     let ak = session.access_key.as_deref().unwrap_or_default();
                     let sk = session.secret_key.as_deref().unwrap_or_default();
@@ -3885,12 +3869,6 @@ region = us-east-1
 
     #[test]
     fn test_build_preset_xdrive_config_maps_endpoints() {
-        let cfg = build_preset_xdrive_config("tigris", "bucket", "ak", "sk").expect("tigris");
-        let s3 = cfg.s3.expect("s3 config");
-        assert_eq!(s3.endpoint, "https://t3.storage.dev");
-        assert_eq!(s3.region, "auto");
-        assert!(!s3.path_style);
-
         let cfg = build_preset_xdrive_config("filebase", "bucket", "ak", "sk").expect("filebase");
         let s3 = cfg.s3.expect("s3 config");
         assert_eq!(s3.endpoint, "https://s3.filebase.io");
@@ -3907,11 +3885,7 @@ region = us-east-1
         assert!(s3.path_style);
 
         assert!(build_preset_xdrive_config("custom", "bucket", "ak", "sk").is_none());
-    }
-
-    #[tokio::test]
-    async fn test_xdrive_wizard_tigris_conversational_flow() {
-        run_xdrive_provider_conversational_flow("tigris", "Tigris", "test-tigris-bucket").await;
+        assert!(build_preset_xdrive_config("tigris", "bucket", "ak", "sk").is_none());
     }
 
     #[tokio::test]
