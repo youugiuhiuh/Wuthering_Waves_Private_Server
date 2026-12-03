@@ -689,6 +689,35 @@ async fn take_custom_input<'a>(
     Ok(Some(input))
 }
 
+fn build_preset_xdrive_config(
+    region: &str,
+    bucket: &str,
+    access_key: &str,
+    secret_key: &str,
+) -> Option<XdriveConfig> {
+    match region {
+        "tigris" => Some(XdriveConfig::new_tigris(
+            bucket,
+            access_key,
+            secret_key,
+            "aegis-xdrive",
+        )),
+        "filebase" => Some(XdriveConfig::new_filebase(
+            bucket,
+            access_key,
+            secret_key,
+            "aegis-xdrive",
+        )),
+        "ibm" => Some(XdriveConfig::new_ibm_cos(
+            bucket,
+            access_key,
+            secret_key,
+            "aegis-xdrive",
+        )),
+        _ => None,
+    }
+}
+
 async fn complete_xdrive_node(
     adapter: &dyn BotAdapter,
     target: &TargetId,
@@ -1390,6 +1419,9 @@ async fn handle_xdrive_wizard_input(
                 "cn" | "r2" => t!("xray.xdrive_guide_cn_step3"),
                 "ru" | "yandex" => t!("xray.xdrive_guide_ru_step2"),
                 "ir" | "arvan" => t!("xray.xdrive_guide_ir_step2"),
+                "tigris" => t!("xray.xdrive_guide_tigris_step2"),
+                "filebase" => t!("xray.xdrive_guide_filebase_step2"),
+                "ibm" => t!("xray.xdrive_guide_ibm_step2"),
                 _ => t!("xray.xdrive_guide_custom_step4"),
             };
             state.update_xdrive_wizard(&target.0, session).await;
@@ -1428,6 +1460,9 @@ async fn handle_xdrive_wizard_input(
                 "cn" | "r2" => t!("xray.xdrive_guide_cn_step4"),
                 "ru" | "yandex" => t!("xray.xdrive_guide_ru_step3"),
                 "ir" | "arvan" => t!("xray.xdrive_guide_ir_step3"),
+                "tigris" => t!("xray.xdrive_guide_tigris_step3"),
+                "filebase" => t!("xray.xdrive_guide_filebase_step3"),
+                "ibm" => t!("xray.xdrive_guide_ibm_step3"),
                 _ => t!("xray.xdrive_guide_custom_step5"),
             };
             state.update_xdrive_wizard(&target.0, session).await;
@@ -1517,6 +1552,13 @@ async fn handle_xdrive_wizard_input(
                         true,
                         "aegis-xdrive",
                     )
+                }
+                "tigris" | "filebase" | "ibm" => {
+                    let bucket = session.bucket.as_deref().unwrap_or_default();
+                    let ak = session.access_key.as_deref().unwrap_or_default();
+                    let sk = session.secret_key.as_deref().unwrap_or_default();
+                    build_preset_xdrive_config(&session.region, bucket, ak, sk)
+                        .expect("handled preset must have a builder")
                 }
                 _ => {
                     let endpoint = session.endpoint.as_deref().unwrap_or_default();
@@ -3782,6 +3824,105 @@ region = us-east-1
         let session = state.get_xdrive_wizard("test_chat").await.unwrap();
         assert_eq!(session.step, XdriveWizardStep::Bucket);
         assert_eq!(session.s3_region.as_deref(), Some("us-west-004"));
+    }
+
+    async fn run_xdrive_provider_conversational_flow(
+        region: &str,
+        provider_label: &str,
+        bucket: &str,
+    ) {
+        let adapter = RecordingAdapter::new();
+        let state = FakeState::domain(DomainInputStep::AwaitDomain);
+        let target = TargetId("test_chat".into());
+
+        let session = XdriveWizardSession {
+            region: region.to_string(),
+            step: XdriveWizardStep::Bucket,
+            account_id: None,
+            endpoint: None,
+            s3_region: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            client_id: None,
+            client_secret: None,
+            refresh_token: None,
+            folder_id: None,
+            started_at: std::time::Instant::now(),
+        };
+        state.update_xdrive_wizard("test_chat", session).await;
+
+        // Step 1: User sends Bucket
+        let action = handle_message(&adapter, &target, Some(bucket), false, &state)
+            .await
+            .unwrap();
+        assert!(matches!(action, MessageAction::Handled));
+
+        let session = state.get_xdrive_wizard("test_chat").await.unwrap();
+        assert_eq!(session.step, XdriveWizardStep::AccessKey);
+        assert_eq!(session.bucket.as_deref(), Some(bucket));
+        assert!(adapter.last_text().contains(provider_label));
+
+        // Step 2: User sends Access Key
+        let action = handle_message(&adapter, &target, Some("test-access-key"), false, &state)
+            .await
+            .unwrap();
+        assert!(matches!(action, MessageAction::Handled));
+
+        let session = state.get_xdrive_wizard("test_chat").await.unwrap();
+        assert_eq!(session.step, XdriveWizardStep::SecretKey);
+        assert_eq!(session.access_key.as_deref(), Some("test-access-key"));
+        assert!(adapter.last_text().contains(provider_label));
+
+        // Step 3: User completes by sending Secret Key
+        let action = handle_message(&adapter, &target, Some("test-secret-key"), false, &state)
+            .await
+            .unwrap();
+        assert!(matches!(action, MessageAction::Handled));
+        // 配置校验通过并创建节点后，向导状态被清空
+        assert!(state.get_xdrive_wizard("test_chat").await.is_none());
+    }
+
+    #[test]
+    fn test_build_preset_xdrive_config_maps_endpoints() {
+        let cfg = build_preset_xdrive_config("tigris", "bucket", "ak", "sk").expect("tigris");
+        let s3 = cfg.s3.expect("s3 config");
+        assert_eq!(s3.endpoint, "https://t3.storage.dev");
+        assert_eq!(s3.region, "auto");
+        assert!(!s3.path_style);
+
+        let cfg = build_preset_xdrive_config("filebase", "bucket", "ak", "sk").expect("filebase");
+        let s3 = cfg.s3.expect("s3 config");
+        assert_eq!(s3.endpoint, "https://s3.filebase.io");
+        assert_eq!(s3.region, "auto");
+        assert!(s3.path_style);
+
+        let cfg = build_preset_xdrive_config("ibm", "bucket", "ak", "sk").expect("ibm");
+        let s3 = cfg.s3.expect("s3 config");
+        assert_eq!(
+            s3.endpoint,
+            "https://s3.ap.cloud-object-storage.appdomain.cloud"
+        );
+        assert_eq!(s3.region, "ap");
+        assert!(s3.path_style);
+
+        assert!(build_preset_xdrive_config("custom", "bucket", "ak", "sk").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_xdrive_wizard_tigris_conversational_flow() {
+        run_xdrive_provider_conversational_flow("tigris", "Tigris", "test-tigris-bucket").await;
+    }
+
+    #[tokio::test]
+    async fn test_xdrive_wizard_filebase_conversational_flow() {
+        run_xdrive_provider_conversational_flow("filebase", "Filebase", "test-filebase-bucket")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_xdrive_wizard_ibm_conversational_flow() {
+        run_xdrive_provider_conversational_flow("ibm", "IBM COS", "test-ibm-bucket").await;
     }
 
     #[tokio::test]
