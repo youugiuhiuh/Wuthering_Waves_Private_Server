@@ -48,9 +48,16 @@ pub struct S3Config {
 /// - `concurrency`：并发 PUT/GET 槽位。提高吞吐，但增加内存、CPU、连接数和限流风险。
 /// - `hole_timeout_ms`：等待缺失分片的超时；超时判定对端丢包并报错。
 ///
-/// 引擎还支持 `session_ttl_seconds`（默认 300s，会话/ring 的 TTL）、`template` 和 `xmux`；
-/// 这三个字段当前未在 `XdriveConfig` 中暴露。长连接或慢速链路需要更长的会话存活时间时，
-/// 可直接在 Xray 配置的 `xdriveSettings` 里设置 `sessionTtlSeconds`。
+/// 引擎在参数面只多一个 `session_ttl_seconds`（默认 300s，会话/ring 的 TTL），当前未在
+/// `XdriveConfig` 中暴露；需要更长的会话存活时间时，可直接在 Xray 配置的
+/// `xdriveSettings` 里设置 `sessionTtlSeconds`。
+///
+/// 它同时决定 `collectLoop`（清理废弃会话）的轮询间隔 `sessionTTL/2`，因此也是空闲期
+/// LIST 次数的地板：300s 对应 17,280 次/月，预算 1 万次/月的免费档（10k 级）无论把
+/// `max_poll_interval_ms` 取多大都跑不进去。代价是废弃会话要等 TTL 才回收。
+///
+/// 另有 `xmux`（嵌套的连接复用策略对象，非标量参数）未暴露；而 `template` 不是参数，
+/// 它是与 `s3` 并列的后端类型（OneDrive 就是序列化后改写成 `service: template` 注入的）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdriveConfig {
