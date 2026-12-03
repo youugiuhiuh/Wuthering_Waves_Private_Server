@@ -887,6 +887,28 @@ impl ConfigManager {
             link.push_str(&format!("&secrets={}", encoded_secrets));
         }
 
+        // 调参走 `extra`（对齐 XHTTP 的 extra 语义）：客户端只从 extra JSON 读取
+        // segmentBytes 等流控字段，平铺 query 参数带不过去，预设黄金参数会全部丢失。
+        let mut tuning = serde_json::Map::new();
+        for (key, value) in [
+            ("segmentBytes", xdrive.segment_bytes),
+            ("pollIntervalMs", xdrive.poll_interval_ms),
+            ("maxPollIntervalMs", xdrive.max_poll_interval_ms),
+            ("flushIntervalMs", xdrive.flush_interval_ms),
+            ("eagerWindowMs", xdrive.eager_window_ms),
+            ("concurrency", xdrive.concurrency),
+            ("holeTimeoutMs", xdrive.hole_timeout_ms),
+        ] {
+            if let Some(v) = value {
+                tuning.insert(key.to_string(), json!(v));
+            }
+        }
+        if !tuning.is_empty() {
+            let extra_str = Value::Object(tuning).to_string();
+            let encoded_extra = utf8_percent_encode(&extra_str, NON_ALPHANUMERIC).to_string();
+            link.push_str(&format!("&extra={}", encoded_extra));
+        }
+
         let encoded_email = utf8_percent_encode(email, URI_UNRESERVED).to_string();
         format!("{}#{}", link, encoded_email)
     }
@@ -1606,6 +1628,38 @@ mod tests {
         assert!(link.contains("pathStyle=true"));
         assert!(link.contains("secrets=ak%2Csk") || link.contains("secrets=ak,sk"));
         assert!(link.ends_with("#admin%40aegis"));
+    }
+
+    #[test]
+    fn test_generate_client_link_xdrive_carries_tuning_in_extra() {
+        use crate::core::xray::xdrive::XdriveConfig;
+        use percent_encoding::percent_decode_str;
+
+        let xdrive = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "aegis-xdrive");
+        let link = ConfigManager::generate_xdrive_client_link(
+            "test-uuid-xdrive",
+            "admin@aegis",
+            10086,
+            &xdrive,
+            "test-encryption-key",
+        );
+
+        let encoded = link
+            .split("&extra=")
+            .nth(1)
+            .expect("XDRIVE 分享链接必须携带 extra")
+            .split('#')
+            .next()
+            .unwrap();
+        let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
+        let extra: Value = serde_json::from_str(&decoded).unwrap();
+
+        assert_eq!(extra["segmentBytes"], 524288);
+        assert_eq!(extra["pollIntervalMs"], 50);
+        assert_eq!(extra["maxPollIntervalMs"], 4000);
+        assert_eq!(extra["flushIntervalMs"], 30);
+        assert_eq!(extra["eagerWindowMs"], 3000);
+        assert_eq!(extra["concurrency"], 16);
     }
 
     #[test]
