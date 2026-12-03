@@ -887,6 +887,8 @@ impl ConfigManager {
             link.push_str(&format!("&secrets={}", encoded_secrets));
         }
 
+        // 分享链接标准见 https://github.com/XTLS/Xray-core/discussions/716：
+        // 所有 query value 使用 encodeURIComponent；XDRIVE 沿用 XHTTP 的 `extra` 约定。
         // v2rayN / aegis_v2rayN 从 `extra` 读取 XDRIVE 调参；不带这个参数时
         // 客户端会回落到自己的默认预设，导致客户端与服务端参数不一致。
         let mut extra = serde_json::Map::new();
