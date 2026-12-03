@@ -8,6 +8,13 @@ pub const ONEDRIVE_DEFAULT_CLIENT_ID: &str = "b15665d9-eda6-4092-8539-0eec376afd
 /// rclone 默认公开 Client Secret（解密值）
 pub const ONEDRIVE_DEFAULT_CLIENT_SECRET: &str = "qtyfaBBYA403=unZUP40~_#";
 
+/// Tigris Data 免费 S3 兼容端点
+pub const TIGRIS_S3_ENDPOINT: &str = "https://t3.storage.dev";
+/// Filebase 免费 S3 兼容端点
+pub const FILEBASE_S3_ENDPOINT: &str = "https://s3.filebase.io";
+/// IBM Cloud Object Storage（ap 区域）端点
+pub const IBM_COS_S3_ENDPOINT: &str = "https://s3.ap.cloud-object-storage.appdomain.cloud";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum XdriveService {
     #[serde(rename = "s3")]
@@ -255,6 +262,60 @@ impl XdriveConfig {
             concurrency: Some(4),             // 4 并发读写槽 (实测吞吐提升至 2.35 Mbps)
             hole_timeout_ms: None,
         }
+    }
+
+    /// 预设构建器：Tigris Data (免费 S3 兼容，推荐)
+    pub fn new_tigris(
+        bucket: &str,
+        access_key_id: &str,
+        secret_access_key: &str,
+        folder: &str,
+    ) -> Self {
+        Self::new_s3(
+            TIGRIS_S3_ENDPOINT,
+            "auto",
+            bucket,
+            access_key_id,
+            secret_access_key,
+            false,
+            folder,
+        )
+    }
+
+    /// 预设构建器：Filebase (较慢/实验性)
+    pub fn new_filebase(
+        bucket: &str,
+        access_key_id: &str,
+        secret_access_key: &str,
+        folder: &str,
+    ) -> Self {
+        Self::new_s3(
+            FILEBASE_S3_ENDPOINT,
+            "auto",
+            bucket,
+            access_key_id,
+            secret_access_key,
+            true,
+            folder,
+        )
+    }
+
+    /// 预设构建器：IBM Cloud Object Storage (较慢/实验性，ap 区域)
+    pub fn new_ibm_cos(
+        bucket: &str,
+        access_key_id: &str,
+        secret_access_key: &str,
+        folder: &str,
+    ) -> Self {
+        Self::new_s3(
+            IBM_COS_S3_ENDPOINT,
+            "ap",
+            bucket,
+            access_key_id,
+            secret_access_key,
+            true,
+            folder,
+        )
     }
 
     /// 预设构建器：标准 S3 兼容对象存储
@@ -2364,5 +2425,77 @@ bucket=my-backup-bucket
         assert_eq!(key_id, "004a1b2c3d4e5f60000000001");
         assert_eq!(app_key, "K004abcdef1234567890abcdef12345");
         assert_eq!(bucket, Some("my-b2-vault".to_string()));
+    }
+
+    #[test]
+    fn test_new_tigris() {
+        let config = XdriveConfig::new_tigris(
+            "my-tigris-bucket",
+            "tid_access_key",
+            "tid_secret_key",
+            "tigris-folder",
+        );
+        assert_eq!(config.service, XdriveService::S3);
+        assert_eq!(config.remote_folder, "tigris-folder");
+        assert_eq!(config.secrets, vec!["tid_access_key", "tid_secret_key"]);
+        let s3 = config.s3.as_ref().expect("s3 config must be set");
+        assert_eq!(s3.endpoint, TIGRIS_S3_ENDPOINT);
+        assert_eq!(s3.region, "auto");
+        assert_eq!(s3.bucket, "my-tigris-bucket");
+        assert!(!s3.path_style);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_new_tigris_dotted_bucket_falls_back_to_path_style() {
+        let config = XdriveConfig::new_tigris(
+            "my.bucket",
+            "tid_access_key",
+            "tid_secret_key",
+            "tigris-folder",
+        );
+        let s3 = config.s3.expect("s3 config must be set");
+        assert!(
+            s3.path_style,
+            "Bucket with a dot must automatically fallback to path_style = true"
+        );
+    }
+
+    #[test]
+    fn test_new_filebase() {
+        let config = XdriveConfig::new_filebase(
+            "my-filebase-bucket",
+            "fb_access_key",
+            "fb_secret_key",
+            "filebase-folder",
+        );
+        assert_eq!(config.service, XdriveService::S3);
+        assert_eq!(config.remote_folder, "filebase-folder");
+        assert_eq!(config.secrets, vec!["fb_access_key", "fb_secret_key"]);
+        let s3 = config.s3.as_ref().expect("s3 config must be set");
+        assert_eq!(s3.endpoint, FILEBASE_S3_ENDPOINT);
+        assert_eq!(s3.region, "auto");
+        assert_eq!(s3.bucket, "my-filebase-bucket");
+        assert!(s3.path_style);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_new_ibm_cos() {
+        let config = XdriveConfig::new_ibm_cos(
+            "my-ibm-bucket",
+            "ibm_access_key",
+            "ibm_secret_key",
+            "ibm-folder",
+        );
+        assert_eq!(config.service, XdriveService::S3);
+        assert_eq!(config.remote_folder, "ibm-folder");
+        assert_eq!(config.secrets, vec!["ibm_access_key", "ibm_secret_key"]);
+        let s3 = config.s3.as_ref().expect("s3 config must be set");
+        assert_eq!(s3.endpoint, IBM_COS_S3_ENDPOINT);
+        assert_eq!(s3.region, "ap");
+        assert_eq!(s3.bucket, "my-ibm-bucket");
+        assert!(s3.path_style);
+        assert!(config.validate().is_ok());
     }
 }
