@@ -297,15 +297,16 @@ impl XdriveConfig {
                 bucket: bucket.to_string(),
                 path_style,
             }),
-            // 实测 1MB 分片 + c8 的吞吐优于 512KB/c16，且 PUT 次数减半（Tigris Class A 计费）。
-            segment_bytes: Some(1024 * 1024),
+            // 端到端 A/B：2MB 分片比 1MB 少一半 PUT；256KB/512KB 明显更慢，8MB/16MB 开始回落。
+            segment_bytes: Some(2 * 1024 * 1024),
             poll_interval_ms: Some(50),
             // 空载 LIST ~86.4 万次/月；Tigris 免费 Class A 仅 1 万，超出 $0.005/千次。
             max_poll_interval_ms: Some(3000),
             flush_interval_ms: Some(30),
-            eager_window_ms: Some(3000),
-            // 本机实测 1MB/c8：PUT ~38.7MB/s、GET ~37.5MB/s；c16 吞吐略高但延迟明显更差。
-            concurrency: Some(8),
+            // 活跃后保持 5s 的 50ms 轮询；冷启动 TTFB 从 2.06s 降到 0.66s（5s 空闲场景）。
+            eager_window_ms: Some(5000),
+            // 端到端 A/B：2MB/c16 组合 10.24MB/s，1MB/c8 为 8.82MB/s；c32 开始回落。
+            concurrency: Some(16),
             hole_timeout_ms: None,
         }
     }
@@ -2471,12 +2472,12 @@ bucket=my-backup-bucket
         assert_eq!(s3.region, "auto");
         assert_eq!(s3.bucket, "my-tigris-bucket");
         assert!(!s3.path_style);
-        assert_eq!(config.segment_bytes, Some(1024 * 1024));
+        assert_eq!(config.segment_bytes, Some(2 * 1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(3000));
         assert_eq!(config.flush_interval_ms, Some(30));
-        assert_eq!(config.eager_window_ms, Some(3000));
-        assert_eq!(config.concurrency, Some(8));
+        assert_eq!(config.eager_window_ms, Some(5000));
+        assert_eq!(config.concurrency, Some(16));
         assert!(config.validate().is_ok());
     }
 

@@ -134,16 +134,18 @@ S3Config { endpoint, region, bucket, path_style }
 
 #### 6.2.1 Tigris 预设调参
 
-基于 RackNerd（美国）同机实测，Tigris 实际比 R2 更快（1MB PUT 128ms vs 427ms，GET 122ms vs 243ms）。预设采用：
+基于 RackNerd（美国）同机、真实 XDRIVE 隧道（临时 server/client + SOCKS + 10MB 本地 HTTP 源）做单参数 A/B；每档 warm-up 1 次，测 3~5 次取中位数。
 
-| 参数 | 值 | 依据 |
+| 参数 | 黄金值 | A/B 依据 |
 |---|---|---|
-| `segmentBytes` | 1MB | 1MB/c8 吞吐优于 512KB/c16，且 PUT 次数减半 |
-| `pollIntervalMs` | 50ms | 活跃期低延迟 |
-| `maxPollIntervalMs` | 3000ms | 空闲 LIST ~86.4 万次/月；Tigris Class A 免费仅 1 万，超出 $0.005/千次 |
-| `flushIntervalMs` | 30ms | 与 R2 一致，降低首包延迟 |
-| `eagerWindowMs` | 3000ms | 活跃后 3s 保持 50ms 轮询 |
-| `concurrency` | 8 | 1MB/c8 实测 PUT 38.7MB/s、GET 37.5MB/s；c16 吞吐略高但延迟明显更差 |
+| `segmentBytes` | **2MB** | 256KB 4.90 / 512KB 7.79 / 1MB 9.24 / 2MB 9.42 / 4MB 9.93 / 8MB 9.88 / 16MB 8.60 MB/s；2MB 的 TTFB 0.598s 最好，4MB 吞吐略高但 TTFB 0.858s |
+| `concurrency` | **16** | 2MB 下 c8 9.27 / c16 12.75 / c32 10.23 MB/s |
+| `flushIntervalMs` | **30ms** | 10/30/50/100ms 在噪声内；30ms 与 R2 一致，首包更低 |
+| `pollIntervalMs` | **50ms** | 20/50/100ms 的 bulk 吞吐都在 9–10MB/s；20ms 会翻倍 LIST 成本 |
+| `maxPollIntervalMs` | **3000ms** | 10s 空闲后冷启动 TTFB：1s 1.95s、3s 1.85s、5s 4.13s、10s 5.94s |
+| `eagerWindowMs` | **5000ms** | warm 后空闲 5s 再取 1MB：1s 4.43s、3s 2.06s、5s 0.66s |
+
+最终组合 A/B：old（1MB/c8/eager3000）8.82MB/s / TTFB 0.803s；new（2MB/c16/eager5000）**10.24MB/s / 0.609s**（+16% / -24%）。
 
 > Tigris 免费额度是 **10k Class A + 100k Class B/月**，而 XDRIVE 的 LIST 走 Class A。`maxPoll=3000ms` 的空载 LIST 已远超 1 万免费额度；若要严格零账单，需要把 `maxPollIntervalMs` 提到 ~300000ms（5 分钟）或使用付费套餐。
 
