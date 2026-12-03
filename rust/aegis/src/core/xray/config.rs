@@ -1657,6 +1657,79 @@ mod tests {
     }
 
     #[test]
+    fn test_generate_client_link_xdrive_extra_for_all_s3_presets() {
+        use crate::core::xray::xdrive::XdriveConfig;
+
+        let cases = [
+            (
+                "r2",
+                XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "aegis-xdrive"),
+            ),
+            (
+                "tigris",
+                XdriveConfig::new_tigris("bucket", "ak", "sk", "aegis-xdrive"),
+            ),
+            (
+                "filebase",
+                XdriveConfig::new_filebase("bucket", "ak", "sk", "aegis-xdrive"),
+            ),
+            (
+                "ibm",
+                XdriveConfig::new_ibm_cos("bucket", "ak", "sk", "aegis-xdrive"),
+            ),
+        ];
+
+        for (name, xdrive) in cases {
+            let link = ConfigManager::generate_xdrive_client_link(
+                "uuid",
+                "admin@aegis",
+                10086,
+                &xdrive,
+                "enc",
+            );
+            let base = link.split('#').next().expect("link before fragment");
+            let extra_param = base
+                .split('&')
+                .find_map(|part| part.strip_prefix("extra="))
+                .unwrap_or_else(|| panic!("{name} link has no extra"));
+            let decoded = percent_encoding::percent_decode_str(extra_param)
+                .decode_utf8()
+                .expect("extra is valid utf-8");
+            let extra: Value = serde_json::from_str(&decoded).expect("extra is valid json");
+            assert_eq!(
+                extra["segmentBytes"],
+                json!(xdrive.segment_bytes.unwrap()),
+                "{name}"
+            );
+            assert_eq!(
+                extra["flushIntervalMs"],
+                json!(xdrive.flush_interval_ms.unwrap()),
+                "{name}"
+            );
+            assert_eq!(
+                extra["pollIntervalMs"],
+                json!(xdrive.poll_interval_ms.unwrap()),
+                "{name}"
+            );
+            assert_eq!(
+                extra["maxPollIntervalMs"],
+                json!(xdrive.max_poll_interval_ms.unwrap()),
+                "{name}"
+            );
+            assert_eq!(
+                extra["eagerWindowMs"],
+                json!(xdrive.eager_window_ms.unwrap()),
+                "{name}"
+            );
+            assert_eq!(
+                extra["concurrency"],
+                json!(xdrive.concurrency.unwrap()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn test_generate_client_link_xdrive_google_drive() {
         use crate::core::xray::xdrive::XdriveConfig;
 
