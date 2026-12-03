@@ -887,6 +887,36 @@ impl ConfigManager {
             link.push_str(&format!("&secrets={}", encoded_secrets));
         }
 
+        // v2rayN / aegis_v2rayN 从 `extra` 读取 XDRIVE 调参；不带这个参数时
+        // 客户端会回落到自己的默认预设，导致客户端与服务端参数不一致。
+        let mut extra = serde_json::Map::new();
+        if let Some(v) = xdrive.segment_bytes {
+            extra.insert("segmentBytes".into(), json!(v));
+        }
+        if let Some(v) = xdrive.flush_interval_ms {
+            extra.insert("flushIntervalMs".into(), json!(v));
+        }
+        if let Some(v) = xdrive.poll_interval_ms {
+            extra.insert("pollIntervalMs".into(), json!(v));
+        }
+        if let Some(v) = xdrive.max_poll_interval_ms {
+            extra.insert("maxPollIntervalMs".into(), json!(v));
+        }
+        if let Some(v) = xdrive.eager_window_ms {
+            extra.insert("eagerWindowMs".into(), json!(v));
+        }
+        if let Some(v) = xdrive.concurrency {
+            extra.insert("concurrency".into(), json!(v));
+        }
+        if let Some(v) = xdrive.hole_timeout_ms {
+            extra.insert("holeTimeoutMs".into(), json!(v));
+        }
+        if !extra.is_empty() {
+            let encoded_extra =
+                utf8_percent_encode(&Value::Object(extra).to_string(), URI_UNRESERVED).to_string();
+            link.push_str(&format!("&extra={}", encoded_extra));
+        }
+
         let encoded_email = utf8_percent_encode(email, URI_UNRESERVED).to_string();
         format!("{}#{}", link, encoded_email)
     }
@@ -1605,6 +1635,22 @@ mod tests {
         assert!(link.contains("bucket=test-bucket"));
         assert!(link.contains("pathStyle=true"));
         assert!(link.contains("secrets=ak%2Csk") || link.contains("secrets=ak,sk"));
+        assert!(link.contains("extra="));
+        let base = link.split('#').next().expect("link before fragment");
+        let extra_param = base
+            .split('&')
+            .find_map(|part| part.strip_prefix("extra="))
+            .expect("extra query parameter");
+        let decoded = percent_encoding::percent_decode_str(extra_param)
+            .decode_utf8()
+            .expect("extra is valid utf-8");
+        let extra: Value = serde_json::from_str(&decoded).expect("extra is valid json");
+        assert_eq!(extra["segmentBytes"], json!(512 * 1024));
+        assert_eq!(extra["flushIntervalMs"], json!(30));
+        assert_eq!(extra["pollIntervalMs"], json!(50));
+        assert_eq!(extra["maxPollIntervalMs"], json!(4000));
+        assert_eq!(extra["eagerWindowMs"], json!(3000));
+        assert_eq!(extra["concurrency"], json!(16));
         assert!(link.ends_with("#admin%40aegis"));
     }
 
