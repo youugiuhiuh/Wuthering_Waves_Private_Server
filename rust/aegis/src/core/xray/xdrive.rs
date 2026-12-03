@@ -49,6 +49,10 @@ pub struct S3Config {
 /// - `eager_window_ms`：活动结束后保持 `poll_interval_ms` 的窗口；窗口内不退避。
 /// - `concurrency`：并发 PUT/GET 槽位。提高吞吐，但增加内存、CPU、连接数和限流风险。
 /// - `hole_timeout_ms`：等待缺失分片的超时；超时判定对端丢包并报错。
+///
+/// 引擎还支持 `session_ttl_seconds`（默认 300s，会话/ring 的 TTL）、`template` 和 `xmux`；
+/// 这三个字段当前未在 `XdriveConfig` 中暴露。长连接或慢速链路需要更长的会话存活时间时，
+/// 可直接在 Xray 配置的 `xdriveSettings` 里设置 `sessionTtlSeconds`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdriveConfig {
