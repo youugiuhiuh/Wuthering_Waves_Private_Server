@@ -822,6 +822,18 @@ async fn handle_xdrive_region_submenu(event: &CallbackEvent, region: &str) -> Ha
                     data: "u_xdrive_p:onedrive".into(),
                 }],
                 vec![InlineButton {
+                    text: t!("xray.xdrive_btn_tigris").into(),
+                    data: "u_xdrive_p:tigris".into(),
+                }],
+                vec![InlineButton {
+                    text: t!("xray.xdrive_btn_filebase").into(),
+                    data: "u_xdrive_p:filebase".into(),
+                }],
+                vec![InlineButton {
+                    text: t!("xray.xdrive_btn_ibm").into(),
+                    data: "u_xdrive_p:ibm".into(),
+                }],
+                vec![InlineButton {
                     text: t!("xray.xdrive_back_to_regions").into(),
                     data: "u_xdrive_r:menu".into(),
                 }],
@@ -915,6 +927,9 @@ async fn handle_xdrive_provider_prompt(
         "gdrive" | "google-drive" => t!("xray.xdrive_guide_gdrive_step1"),
         "ru" | "yandex" => t!("xray.xdrive_guide_ru_step1"),
         "ir" | "arvan" => t!("xray.xdrive_guide_ir_step1"),
+        "tigris" => t!("xray.xdrive_guide_tigris_step1"),
+        "filebase" => t!("xray.xdrive_guide_filebase_step1"),
+        "ibm" => t!("xray.xdrive_guide_ibm_step1"),
         _ => t!("xray.xdrive_guide_custom_step1"),
     };
 
@@ -4390,6 +4405,9 @@ mod tests {
                     "u_xdrive_p:4everland",
                     "u_xdrive_p:b2",
                     "u_xdrive_p:onedrive",
+                    "u_xdrive_p:tigris",
+                    "u_xdrive_p:filebase",
+                    "u_xdrive_p:ibm",
                     "u_xdrive_r:menu",
                 ],
             ),
@@ -4440,6 +4458,9 @@ mod tests {
                     "u_xdrive_p:4everland",
                     "u_xdrive_p:b2",
                     "u_xdrive_p:onedrive",
+                    "u_xdrive_p:tigris",
+                    "u_xdrive_p:filebase",
+                    "u_xdrive_p:ibm",
                     "u_xdrive_r:menu",
                 ],
             ),
@@ -4551,6 +4572,31 @@ mod tests {
         assert!(!t!("xray.xdrive_guide_aws_step2", locale = "ja").is_empty());
         assert!(!t!("xray.xdrive_guide_aws_step3", locale = "ja").is_empty());
         assert!(!t!("xray.xdrive_guide_aws_step4", locale = "ja").is_empty());
+    }
+
+    #[test]
+    fn test_xdrive_new_free_providers_i18n_keys() {
+        for locale in ["zh", "en", "ja"] {
+            for key in [
+                "xray.xdrive_btn_tigris",
+                "xray.xdrive_btn_filebase",
+                "xray.xdrive_btn_ibm",
+                "xray.xdrive_guide_tigris_step1",
+                "xray.xdrive_guide_tigris_step2",
+                "xray.xdrive_guide_tigris_step3",
+                "xray.xdrive_guide_filebase_step1",
+                "xray.xdrive_guide_filebase_step2",
+                "xray.xdrive_guide_filebase_step3",
+                "xray.xdrive_guide_ibm_step1",
+                "xray.xdrive_guide_ibm_step2",
+                "xray.xdrive_guide_ibm_step3",
+            ] {
+                assert!(
+                    !t!(key, locale = locale).is_empty(),
+                    "i18n key {key} is empty for locale {locale}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
