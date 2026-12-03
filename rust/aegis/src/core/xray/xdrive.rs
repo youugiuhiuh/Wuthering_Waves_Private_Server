@@ -38,6 +38,17 @@ pub struct S3Config {
     pub path_style: bool,
 }
 
+/// XDRIVE 流控参数速查（时间单位均为毫秒，`segment_bytes` 为字节）：
+///
+/// - `segment_bytes`：每个对象分片大小。越大 -> PUT 次数越少、单请求开销摊薄，
+///   但首包/尾包更粗；越小 -> 粒度更细，但 Class A（PUT/LIST）请求更多。
+/// - `poll_interval_ms`：活跃期的最小轮询间隔。越小延迟越低，LIST/Class A 越多。
+/// - `max_poll_interval_ms`：空闲期最大退避间隔。空闲时按 2 倍退避到此值；
+///   越大越省 LIST/Class A，但新连接唤醒越慢。
+/// - `flush_interval_ms`：写缓冲刷出周期。越小首包越快，但可能产生更多小对象。
+/// - `eager_window_ms`：活动结束后保持 `poll_interval_ms` 的窗口；窗口内不退避。
+/// - `concurrency`：并发 PUT/GET 槽位。提高吞吐，但增加内存、CPU、连接数和限流风险。
+/// - `hole_timeout_ms`：等待缺失分片的超时；超时判定对端丢包并报错。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdriveConfig {
