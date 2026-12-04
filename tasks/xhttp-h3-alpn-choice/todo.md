@@ -22,8 +22,8 @@ Baseline: `a5a8271`（待 nextest 结果填入）
 
 ## Checkpoint A
 
-- [ ] Task 1 聚焦测试全绿
-- [ ] `cargo check --lib` 通过
+- [x] Task 1 聚焦测试全绿
+- [x] `cargo check --lib` 通过
 
 ## Phase 2 — UI & Copy
 
@@ -35,9 +35,9 @@ Baseline: `a5a8271`（待 nextest 结果填入）
 
 ## Checkpoint B
 
-- [ ] 两个入口都能选 H2/H3
-- [ ] 结果报告保留，链接仍删除
-- [ ] 三语一致
+- [x] 两个入口都能选 H2/H3
+- [x] 结果报告保留，链接仍删除
+- [x] 三语一致
 
 ## Phase 3 — Verify
 
