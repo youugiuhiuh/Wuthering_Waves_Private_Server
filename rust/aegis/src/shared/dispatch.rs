@@ -8,6 +8,7 @@ use crate::app::state::AppState;
 use crate::common::{MessageContent, MessageId, TargetId};
 use crate::core::security::acme::XhttpDeployMode;
 use crate::core::types::DomainFlowSource;
+use crate::core::xray::config::XhttpAlpn;
 use crate::shared::handlers::message::{self, MessageAction};
 use crate::shared::types::{
     BotCommand, BotEvent, CallbackEvent, CommandEvent, HandlerAction, MessageEvent, TimeoutStatus,
@@ -217,6 +218,14 @@ pub fn domain_resume_target(
     }
 }
 
+/// 一键部署的两个 ACME 来源只差 ALPN；Reality 分支不使用该值。
+fn one_click_alpn(source: DomainFlowSource) -> XhttpAlpn {
+    match source {
+        DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
+        _ => XhttpAlpn::H2,
+    }
+}
+
 #[allow(dead_code)]
 async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
     let action = message::handle_message(
@@ -325,7 +334,7 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
                     });
                 }
             }
-            DomainFlowSource::OneClick => {
+            DomainFlowSource::OneClick | DomainFlowSource::OneClickH3 => {
                 if let XhttpDeployMode::Tls { domain, cert_paths } = mode {
                     let event = CallbackEvent {
                         adapter: msg.adapter.clone(),
@@ -338,9 +347,10 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
                     };
                     let domain = domain.clone();
                     let cert_paths = cert_paths.clone();
+                    let alpn = one_click_alpn(source_val);
                     tokio::spawn(async move {
                         let mode = XhttpDeployMode::Tls { domain, cert_paths };
-                        if let Err(e) = handlers::ops::run_one_click(event, (), mode).await {
+                        if let Err(e) = handlers::ops::run_one_click(event, (), mode, alpn).await {
                             log::error!("run_one_click TLS failed: {}", e);
                         }
                     });
@@ -939,6 +949,24 @@ mod tests {
             domain_resume_target(&action_h3),
             Some(DomainFlowSource::XhttpH3)
         );
+
+        let action_oneclick_h3 = MessageAction::DomainReady {
+            source: DomainFlowSource::OneClickH3,
+            mode: tls_mode("example.com"),
+        };
+        assert_eq!(
+            domain_resume_target(&action_oneclick_h3),
+            Some(DomainFlowSource::OneClickH3)
+        );
+    }
+
+    #[test]
+    fn one_click_source_selects_alpn() {
+        use crate::core::types::DomainFlowSource;
+        use crate::core::xray::config::XhttpAlpn;
+
+        assert_eq!(one_click_alpn(DomainFlowSource::OneClick), XhttpAlpn::H2);
+        assert_eq!(one_click_alpn(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
     }
 
     #[test]

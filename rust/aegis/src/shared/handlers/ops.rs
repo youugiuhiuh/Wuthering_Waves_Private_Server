@@ -523,6 +523,7 @@ pub async fn run_one_click(
     event: CallbackEvent,
     _state: (),
     mode: XhttpDeployMode,
+    alpn: XhttpAlpn,
 ) -> anyhow::Result<()> {
     let adapter = event.adapter.clone();
     let target = event.target.clone();
@@ -644,24 +645,28 @@ pub async fn run_one_click(
                     ),
                 );
                 match ConfigManager::batch_create_xhttp_tls_enhanced(
-                    domain,
-                    cert_paths,
-                    ip_version,
-                    XhttpAlpn::H2,
+                    domain, cert_paths, ip_version, alpn,
                 )
                 .await
                 {
                     Ok(result) => {
                         all_links.extend(result.links);
+                        let done_text = match alpn {
+                            XhttpAlpn::H3 => t!("xray.xhttp_h3_done",
+                                "0" => result.created_count.to_string(),
+                                "1" => domain.as_str())
+                            .into_owned(),
+                            XhttpAlpn::H2 => t!("ops.deploy_created_xhttp_tls",
+                                "0" => ip_version.label(),
+                                "1" => result.created_count.to_string(),
+                                "2" => result.config_file.as_deref().unwrap_or("?"))
+                            .into_owned(),
+                        };
                         let _ = adapter
                             .send_message(
                                 &target,
                                 MessageContent {
-                                    text: t!("ops.deploy_created_xhttp_tls",
-                                            "0" => ip_version.label(),
-                                            "1" => result.created_count.to_string(),
-                                            "2" => result.config_file.as_deref().unwrap_or("?"))
-                                    .into_owned(),
+                                    text: done_text,
                                     markup: None,
                                 },
                             )

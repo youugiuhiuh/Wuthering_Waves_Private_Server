@@ -475,6 +475,7 @@ pub async fn show_domain_choice(event: &CallbackEvent, source: DomainFlowSource)
         // XDNS 走自己的对话框（域名 → 解析器），不经过「是否申请证书」这个选择。
         DomainFlowSource::Xdns => "xdns",
         DomainFlowSource::XhttpH3 => "xhttp_h3",
+        DomainFlowSource::OneClickH3 => "one_click_h3",
     };
     let buttons = vec![
         vec![InlineButton {
@@ -507,6 +508,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
     match source {
         "standalone" => Some(DomainFlowSource::Standalone),
         "one_click" => Some(DomainFlowSource::OneClick),
+        "one_click_h3" => Some(DomainFlowSource::OneClickH3),
         "xhttp_h3" => Some(DomainFlowSource::XhttpH3),
         _ => None,
     }
@@ -3977,7 +3979,9 @@ async fn handle_domain_no(event: &CallbackEvent, data: &str) -> HandlerResult {
             session_timeout_secs: event.session_timeout_secs,
         };
         tokio::spawn(async move {
-            if let Err(e) = crate::shared::handlers::ops::run_one_click(event, (), mode).await {
+            if let Err(e) =
+                crate::shared::handlers::ops::run_one_click(event, (), mode, XhttpAlpn::H2).await
+            {
                 log::error!("run_one_click Reality failed: {}", e);
             }
         });
