@@ -73,7 +73,7 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Phase 4 — Verify
 
-- [ ] T6 全量质量门
+- [x] T6 全量质量门 — fmt/clippy/nextest 1488/doc 全过
   - `cargo fmt`
   - `cargo clippy --lib --all-features -- -D warnings`
   - `cargo nextest run --cargo-profile fast-test`
