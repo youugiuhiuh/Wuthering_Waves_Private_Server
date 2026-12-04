@@ -45,7 +45,7 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
   - Files：`src/core/xray/xhttp.rs`、`src/shared/handlers/ops.rs`、`src/shared/handlers/xray.rs`
   - Deps：T1,T2 ｜ Size：M
 
-- [ ] T4 域名流程接入 XhttpH3
+- [x] T4 域名流程接入 XhttpH3 — `26e9dc6`，review Approved
   - Acceptance：`DomainFlowSource::XhttpH3`；`parse_domain_source("xhttp_h3")`；ACME 路径；`DomainReady` 传真实 source；无 match 遗漏
   - Verify：`cargo nextest run -E 'test(domain_source) | test(xhttp_domain)' --cargo-profile fast-test`
   - Files：`src/core/types.rs`、`src/shared/handlers/message.rs`、`src/shared/dispatch.rs`、`src/shared/handlers/xray.rs`
