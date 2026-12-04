@@ -81,7 +81,8 @@ pub async fn run_standalone_xhttp_tls(
 
     match res {
         Ok(result) => {
-            let mut message_ids: Vec<String> = Vec::with_capacity(result.links.len());
+            // 只有敏感链接会被 60 秒后删除；结果报告保留给用户回看。
+            let mut sensitive_message_ids: Vec<String> = Vec::with_capacity(1);
 
             let mut combined_links = String::new();
             for link in &result.links {
@@ -99,7 +100,7 @@ pub async fn run_standalone_xhttp_tls(
                     )
                     .await
                 {
-                    Ok(msg) => message_ids.push(msg.0),
+                    Ok(msg) => sensitive_message_ids.push(msg.0),
                     Err(e) => log::warn!("批量配置链接发送失败（敏感内容改投落点可能失效）: {e}"),
                 }
             }
@@ -143,7 +144,7 @@ pub async fn run_standalone_xhttp_tls(
                 )
                 .await
             {
-                Ok(msg) => message_ids.push(msg.0),
+                Ok(_) => {}
                 Err(e) => log::warn!("批量结果消息发送失败: {e}"),
             }
 
@@ -151,7 +152,7 @@ pub async fn run_standalone_xhttp_tls(
             let target_clone = target.clone();
             tokio::spawn(async move {
                 sleep(Duration::from_secs(60)).await;
-                for id_str in message_ids {
+                for id_str in sensitive_message_ids {
                     let mid = MessageId(id_str);
                     if let Err(e) = adapter_clone.delete_message(&target_clone, &mid).await {
                         log::warn!("删除消息失败: {}", e);
@@ -750,10 +751,6 @@ async fn handle_batch_menu(event: &CallbackEvent) -> HandlerResult {
                 data: "u_xhttp_batch_init".into(),
             },
         ],
-        vec![InlineButton {
-            text: t!("xray.batch_xhttp_h3").into(),
-            data: "u_xhttp_h3_init".into(),
-        }],
         vec![
             InlineButton {
                 text: t!("xray.batch_kcp").into(),
@@ -1928,15 +1925,97 @@ async fn handle_xhttp_batch_init(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-async fn handle_xhttp_h3_init(event: &CallbackEvent) -> HandlerResult {
+/// 域名流程在回调里的短标识。
+fn tls_alpn_flow(source: DomainFlowSource) -> Option<&'static str> {
+    match source {
+        DomainFlowSource::Standalone => Some("standalone"),
+        DomainFlowSource::OneClick => Some("one_click"),
+        _ => None,
+    }
+}
+
+fn domain_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
+    match flow {
+        "standalone" => Some(DomainFlowSource::Standalone),
+        "one_click" => Some(DomainFlowSource::OneClick),
+        _ => None,
+    }
+}
+
+fn h3_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
+    match flow {
+        "standalone" => Some(DomainFlowSource::XhttpH3),
+        "one_click" => Some(DomainFlowSource::OneClickH3),
+        _ => None,
+    }
+}
+
+/// `u_xhttp_tls_alpn:<flow>:<h2|h3|back>`
+fn parse_tls_alpn_choice(data: &str) -> Option<(&str, &str)> {
+    data.strip_prefix("u_xhttp_tls_alpn:")?.split_once(':')
+}
+
+async fn show_tls_alpn_choice(event: &CallbackEvent, flow: &str) -> HandlerResult {
+    let rows = vec![
+        vec![
+            InlineButton {
+                text: t!("xray.xhttp_tls_alpn_h2").into(),
+                data: format!("u_xhttp_tls_alpn:{flow}:h2"),
+            },
+            InlineButton {
+                text: t!("xray.xhttp_tls_alpn_h3").into(),
+                data: format!("u_xhttp_tls_alpn:{flow}:h3"),
+            },
+        ],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:back"),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xhttp_tls_alpn_title").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn start_domain_flow(
+    event: &CallbackEvent,
+    state: &AppState,
+    source: DomainFlowSource,
+) -> HandlerResult {
+    state
+        .start_domain_input(event.target.0.clone(), source, std::time::Instant::now())
+        .await;
+    event
+        .adapter
+        .send_message(
+            &event.target,
+            MessageContent {
+                text: t!("domain.input_prompt").into_owned(),
+                markup: None,
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn show_h3_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
     let rows = vec![
         vec![InlineButton {
             text: t!("xray.xhttp_h3_continue").into(),
-            data: "u_xhttp_h3_begin".into(),
+            data: format!("u_xhttp_h3_begin:{flow}"),
         }],
         vec![InlineButton {
             text: t!("menu.back").into(),
-            data: "m_batch_menu".into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:menu"),
         }],
     ];
     event
@@ -1953,25 +2032,36 @@ async fn handle_xhttp_h3_init(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-async fn handle_xhttp_h3_begin(event: &CallbackEvent, state: &AppState) -> HandlerResult {
-    state
-        .start_domain_input(
-            event.target.0.clone(),
-            DomainFlowSource::XhttpH3,
-            std::time::Instant::now(),
-        )
-        .await;
-    event
-        .adapter
-        .send_message(
-            &event.target,
-            MessageContent {
-                text: t!("domain.input_prompt").into_owned(),
-                markup: None,
-            },
-        )
-        .await?;
-    Ok(HandlerAction::Done)
+async fn handle_tls_alpn_choice(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let Some((flow, choice)) = parse_tls_alpn_choice(data) else {
+        return Ok(HandlerAction::Done);
+    };
+    let Some(source) = domain_source_for_flow(flow) else {
+        return Ok(HandlerAction::Done);
+    };
+    match choice {
+        "h2" => start_domain_flow(event, state, source).await,
+        "h3" => show_h3_notice(event, flow).await,
+        "menu" => show_tls_alpn_choice(event, flow).await,
+        "back" => show_domain_choice(event, source).await,
+        _ => Ok(HandlerAction::Done),
+    }
+}
+
+async fn handle_xhttp_h3_begin(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let flow = data.strip_prefix("u_xhttp_h3_begin:").unwrap_or("");
+    let Some(source) = h3_source_for_flow(flow) else {
+        return Ok(HandlerAction::Done);
+    };
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_batch_ip_init(event: &CallbackEvent) -> HandlerResult {
@@ -3893,8 +3983,8 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_batch_ip_init:") => handle_batch_ip_init(event).await,
         d if d.starts_with("u_batch_exec:") => handle_batch_exec(event).await,
         "u_xhttp_batch_init" => handle_xhttp_batch_init(event).await,
-        "u_xhttp_h3_init" => handle_xhttp_h3_init(event).await,
-        "u_xhttp_h3_begin" => handle_xhttp_h3_begin(event, state).await,
+        d if d.starts_with("u_xhttp_tls_alpn:") => handle_tls_alpn_choice(event, state, d).await,
+        d if d.starts_with("u_xhttp_h3_begin:") => handle_xhttp_h3_begin(event, state, d).await,
         d if d.starts_with("u_xhttp_batch_ip_init:") => handle_xhttp_batch_ip_init(event).await,
         d if d.starts_with("u_xhttp_batch_exec:") => handle_xhttp_batch_exec(event).await,
         "u_hy2_batch_init" => handle_hy2_batch_init(event).await,
@@ -3938,25 +4028,14 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
 }
 
 async fn handle_domain_yes(event: &CallbackEvent, state: &AppState, data: &str) -> HandlerResult {
-    let source = parse_domain_source(data);
-    if source.is_none() {
+    let Some(source) = parse_domain_source(data) else {
         return Ok(HandlerAction::Done);
+    };
+    // 有域名 → 先选 H2 / H3，再进入域名输入。
+    if let Some(flow) = tls_alpn_flow(source) {
+        return show_tls_alpn_choice(event, flow).await;
     }
-    let source = source.unwrap();
-    state
-        .start_domain_input(event.target.0.clone(), source, std::time::Instant::now())
-        .await;
-    event
-        .adapter
-        .send_message(
-            &event.target,
-            MessageContent {
-                text: t!("domain.input_prompt").into_owned(),
-                markup: None,
-            },
-        )
-        .await?;
-    Ok(HandlerAction::Done)
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_domain_no(event: &CallbackEvent, data: &str) -> HandlerResult {
