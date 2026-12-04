@@ -112,6 +112,15 @@ impl FirewallManager {
         Ok(())
     }
 
+    pub async fn add_udp_port(port: u16) -> Result<()> {
+        match Self::detect_backend().await {
+            Some(FirewallBackend::Ufw) => UfwClient::add_port(port, "udp").await?,
+            Some(FirewallBackend::Firewalld) => FirewalldClient::add_port(port, "udp").await?,
+            None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
+        }
+        Ok(())
+    }
+
     pub async fn remove_port(port: u16) -> Result<()> {
         match Self::detect_backend().await {
             Some(FirewallBackend::Ufw) => {

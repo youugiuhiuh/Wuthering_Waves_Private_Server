@@ -26,6 +26,19 @@ fn truncate_output(s: &str, max_len: usize) -> String {
     }
 }
 
+/// Whether `netstat` output lists `port` as in use.
+///
+/// This keeps the original `is_port_available` semantics: any `:<port>`
+/// occurrence (TCP or UDP) counts. `udp_only` additionally restricts the match
+/// to `udp`/`udp6` rows, so a TCP listener is ignored for UDP checks.
+fn netstat_port_in_use(output: &str, port: u16, udp_only: bool) -> bool {
+    let needle = format!(":{}", port);
+    output.lines().any(|line| {
+        let line = line.trim_start();
+        (!udp_only || line.starts_with("udp")) && line.contains(&needle)
+    })
+}
+
 async fn run_apt_stage<F>(
     progress_callback: &F,
     desc: &'static str,
@@ -671,13 +684,25 @@ impl MaintenanceManager {
 
     pub async fn is_port_available(port: u16) -> bool {
         match run_cmd_output("netstat", &["-tunlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !stdout.contains(&format!(":{}", port)),
+            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, false),
+            Err(_) => true,
+        }
+    }
+
+    pub async fn is_udp_port_available(port: u16) -> bool {
+        match run_cmd_output("netstat", &["-unlp"], TIMEOUT_SHORT).await {
+            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, true),
             Err(_) => true,
         }
     }
 
     pub async fn allow_port(port: u16) -> Result<()> {
         crate::core::security::firewall::FirewallManager::add_port(port).await?;
+        Ok(())
+    }
+
+    pub async fn allow_udp_port(port: u16) -> Result<()> {
+        crate::core::security::firewall::FirewallManager::add_udp_port(port).await?;
         Ok(())
     }
 
@@ -1281,6 +1306,52 @@ async fn current_kernel_version() -> String {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    const TCP_ONLY: &str = "\
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
+tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
+";
+
+    const UDP_ONLY: &str = "\
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
+udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
+";
+
+    const BOTH: &str = "\
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
+tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
+udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
+";
+
+    #[test]
+    fn netstat_tcp_only_port_available_is_occupied() {
+        assert!(netstat_port_in_use(TCP_ONLY, 443, false));
+    }
+
+    #[test]
+    fn netstat_udp_only_port_available_is_occupied() {
+        assert!(netstat_port_in_use(UDP_ONLY, 443, false));
+    }
+
+    #[test]
+    fn netstat_both_protocols_port_available_is_occupied() {
+        assert!(netstat_port_in_use(BOTH, 443, false));
+    }
+
+    #[test]
+    fn netstat_tcp_only_udp_port_available_ignores_tcp() {
+        assert!(!netstat_port_in_use(TCP_ONLY, 443, true));
+    }
+
+    #[test]
+    fn netstat_udp_only_udp_port_available_detects_udp() {
+        assert!(netstat_port_in_use(UDP_ONLY, 443, true));
+    }
+
+    #[test]
+    fn netstat_both_protocols_udp_port_available_detects_udp() {
+        assert!(netstat_port_in_use(BOTH, 443, true));
+    }
 
     /// Startup must run the same reconciliation that `reload_core` does.
     ///
