@@ -516,7 +516,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
 
 fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
-        DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        DomainFlowSource::XhttpH3 | DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
         _ => XhttpAlpn::H2,
     }
 }
@@ -4234,6 +4234,7 @@ mod tests {
     #[test]
     fn xhttp_h3_source_selects_h3_alpn() {
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
+        assert_eq!(alpn_for_source(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
         for source in [
             DomainFlowSource::Standalone,
             DomainFlowSource::OneClick,

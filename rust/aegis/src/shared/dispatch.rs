@@ -221,8 +221,10 @@ pub fn domain_resume_target(
 /// 一键部署的两个 ACME 来源只差 ALPN；Reality 分支不使用该值。
 fn one_click_alpn(source: DomainFlowSource) -> XhttpAlpn {
     match source {
+        DomainFlowSource::OneClick => XhttpAlpn::H2,
         DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
-        _ => XhttpAlpn::H2,
+        // 只有这两个来源会进入 TLS 分支；其余来源不应调用本函数。
+        _ => unreachable!("one_click_alpn 只处理 OneClick / OneClickH3"),
     }
 }
 

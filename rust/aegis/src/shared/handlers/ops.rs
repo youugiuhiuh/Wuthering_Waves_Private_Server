@@ -962,6 +962,50 @@ mod tests {
             .collect()
     }
 
+    /// 回归：TLS 分支必须把 `alpn` 传给批量生成，而不是写死 H2/H3。
+    #[test]
+    fn one_click_tls_branch_passes_alpn_to_batch() {
+        let (_, after_mode) = one_click_mode_split();
+        let call_at = after_mode
+            .find("batch_create_xhttp_tls_enhanced(")
+            .expect("TLS 分支应调用 batch_create_xhttp_tls_enhanced");
+        let call = &after_mode[call_at..];
+        let args = &call[..call.find(".await").expect("调用应结尾为 .await")];
+
+        assert!(
+            args.contains("alpn"),
+            "TLS 批量生成必须接收 alpn，而不是写死 H2/H3"
+        );
+        assert!(
+            !args.contains("XhttpAlpn::"),
+            "TLS 调用点不得硬编码 ALPN 变体"
+        );
+    }
+
+    /// 回归：H3 成功文案用 `xray.xhttp_h3_done`，H2 仍用
+    /// `ops.deploy_created_xhttp_tls`；两个文案必须在各自的 ALPN 分支里。
+    #[test]
+    fn one_click_success_copy_matches_alpn() {
+        let (_, after_mode) = one_click_mode_split();
+        let h3_at = after_mode.find("XhttpAlpn::H3").expect("应有 H3 分支");
+        let h2_at = after_mode.find("XhttpAlpn::H2").expect("应有 H2 分支");
+        let h3_done_at = after_mode
+            .find("xray.xhttp_h3_done")
+            .expect("H3 成功文案应存在");
+        let h2_done_at = after_mode
+            .find("ops.deploy_created_xhttp_tls")
+            .expect("H2 成功文案应存在");
+
+        assert!(
+            h3_at < h3_done_at && h3_done_at < h2_at,
+            "xray.xhttp_h3_done 必须落在 XhttpAlpn::H3 分支内"
+        );
+        assert!(
+            h2_at < h2_done_at,
+            "ops.deploy_created_xhttp_tls 必须落在 XhttpAlpn::H2 分支内"
+        );
+    }
+
     /// 回归：一键部署不得再创建 Xray Hysteria2 配置。
     ///
     /// 单独关闭一个协议比堆叠协议更耐封锁：REALITY/XHTTP 与 Hysteria2 共用同一
