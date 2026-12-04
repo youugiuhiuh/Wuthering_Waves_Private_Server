@@ -4349,7 +4349,129 @@ mod tests {
         )
     }
 
+    async fn run_alpn(data: &str) -> (Arc<XdriveMockAdapter>, AppState) {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+        handle_tls_alpn_choice(&alpn_event(&adapter, data), &state, data)
+            .await
+            .unwrap();
+        (adapter, state)
+    }
+
+    #[tokio::test]
+    async fn domain_yes_shows_xhttp_tls_alpn_choice_for_both_flows() {
+        for flow in ["standalone", "one_click"] {
+            let data = format!("xhttp_domain_yes:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+
+            handle_domain_yes(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
+
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+                "{flow} 应显示 ALPN 选择标题"
+            );
+            let buttons = adapter.button_data.lock().unwrap().clone();
+            for action in ["h2", "h3", "back"] {
+                let want = format!("u_xhttp_tls_alpn:{flow}:{action}");
+                assert!(buttons.contains(&want), "{flow} 缺少 {want}: {buttons:?}");
+            }
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 不应直接进入域名输入"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_alpn_h2_starts_source_and_prompts() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::Standalone),
+            ("one_click", DomainFlowSource::OneClick),
+        ] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h2")).await;
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("H2 应启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_alpn_h3_shows_notice_with_flow_context() {
+        for flow in ["standalone", "one_click"] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h3")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            let text = sent.last().expect("应显示 H3 前置说明");
+            assert!(
+                text.contains("XHTTP TLS H3") && text.contains("UDP 443"),
+                "{flow}: {text}"
+            );
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 说明页不应进入域名输入"
+            );
+            assert_eq!(
+                adapter.button_data.lock().unwrap().clone(),
+                vec![
+                    format!("u_xhttp_h3_begin:{flow}"),
+                    format!("u_xhttp_tls_alpn:{flow}:menu"),
+                ],
+                "{flow}"
+            );
+        }
+    }
+
     /// H3 说明页的返回回 H2/H3 选择；选择页自身的返回回「有域名」。
+    #[tokio::test]
+    async fn xhttp_h3_alpn_back_navigation_targets() {
+        let (adapter, _) = run_alpn("u_xhttp_tls_alpn:one_click:menu").await;
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+            "说明页返回应重绘 H2/H3 选择"
+        );
+        assert!(
+            adapter
+                .button_data
+                .lock()
+                .unwrap()
+                .contains(&"u_xhttp_tls_alpn:one_click:h3".to_string()),
+            "选择页缺少 H3 按钮"
+        );
+
+        let (adapter, _) = run_alpn("u_xhttp_tls_alpn:standalone:back").await;
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("domain.prompt").as_ref()),
+            "选择页返回应回到有域名选择"
+        );
+        assert!(
+            adapter
+                .button_data
+                .lock()
+                .unwrap()
+                .contains(&"xhttp_domain_yes:standalone".to_string()),
+            "缺少域名 yes 按钮"
+        );
+    }
 
     #[test]
     fn xhttp_h3_i18n_keys_exist_and_render_in_all_locales() {
