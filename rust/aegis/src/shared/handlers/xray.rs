@@ -8,6 +8,7 @@ use crate::core::singbox::hysteria2::{Hy2LinkStyle, Hysteria2ObfsType};
 use crate::core::system::SystemMonitor;
 use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::types::{DomainFlowSource, DomainInputState, DomainInputStep, IpVersion};
+use crate::core::xray::config::XhttpAlpn;
 use crate::core::xray::installer::{RealityInstallOutcome, RealityInstaller};
 use crate::core::xray::routing::{RoutingManager, RuleDef};
 use crate::core::xray::xdns::{
@@ -71,7 +72,9 @@ pub async fn run_standalone_xhttp_tls(
         )
         .await;
 
-    let res = ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version).await;
+    let res =
+        ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, XhttpAlpn::H2)
+            .await;
 
     match res {
         Ok(result) => {
