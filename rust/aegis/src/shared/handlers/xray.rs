@@ -4438,39 +4438,50 @@ mod tests {
     }
 
     /// H3 说明页的返回回 H2/H3 选择；选择页自身的返回回「有域名」。
+    /// 两个流程（standalone / one_click）双向都要对。
     #[tokio::test]
     async fn xhttp_h3_alpn_back_navigation_targets() {
-        let (adapter, _) = run_alpn("u_xhttp_tls_alpn:one_click:menu").await;
-        let sent = adapter.sent.lock().unwrap().clone();
-        assert_eq!(
-            sent.last().map(String::as_str),
-            Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
-            "说明页返回应重绘 H2/H3 选择"
-        );
-        assert!(
-            adapter
-                .button_data
-                .lock()
-                .unwrap()
-                .contains(&"u_xhttp_tls_alpn:one_click:h3".to_string()),
-            "选择页缺少 H3 按钮"
-        );
-
-        let (adapter, _) = run_alpn("u_xhttp_tls_alpn:standalone:back").await;
-        let sent = adapter.sent.lock().unwrap().clone();
-        assert_eq!(
-            sent.last().map(String::as_str),
-            Some(t!("domain.prompt").as_ref()),
-            "选择页返回应回到有域名选择"
-        );
-        assert!(
-            adapter
-                .button_data
-                .lock()
-                .unwrap()
-                .contains(&"xhttp_domain_yes:standalone".to_string()),
-            "缺少域名 yes 按钮"
-        );
+        let title = t!("xray.xhttp_tls_alpn_title").into_owned();
+        let domain_prompt = t!("domain.prompt").into_owned();
+        let cases = [
+            (
+                "one_click:menu",
+                title.as_str(),
+                "u_xhttp_tls_alpn:one_click:h3",
+            ),
+            (
+                "standalone:menu",
+                title.as_str(),
+                "u_xhttp_tls_alpn:standalone:h3",
+            ),
+            (
+                "one_click:back",
+                domain_prompt.as_str(),
+                "xhttp_domain_yes:one_click",
+            ),
+            (
+                "standalone:back",
+                domain_prompt.as_str(),
+                "xhttp_domain_yes:standalone",
+            ),
+        ];
+        for (action, expected_text, expected_button) in cases {
+            let (adapter, _) = run_alpn(&format!("u_xhttp_tls_alpn:{action}")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(expected_text),
+                "{action}: 返回目标错误"
+            );
+            assert!(
+                adapter
+                    .button_data
+                    .lock()
+                    .unwrap()
+                    .contains(&expected_button.to_string()),
+                "{action}: 缺少按钮 {expected_button}"
+            );
+        }
     }
 
     #[test]

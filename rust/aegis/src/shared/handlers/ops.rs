@@ -519,6 +519,12 @@ async fn handle_sys_reboot(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
+/// Reality 兜底是否应优先占用 443。
+/// H3 的 TLS 批次只监听 UDP 443，TCP 443 仍空闲；H2 批次占 TCP 443，兜底必须让开。
+fn padding_prefers_443(alpn: XhttpAlpn) -> bool {
+    matches!(alpn, XhttpAlpn::H3)
+}
+
 pub async fn run_one_click(
     event: CallbackEvent,
     _state: (),
@@ -673,12 +679,13 @@ pub async fn run_one_click(
                             .await;
 
                         // Pad with Reality XHTTP to reach 20 total.
-                        // prefer_443=false: 443 is already taken by the TLS batch above.
+                        // H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，兜底优先用它；
+                        // H2 的 TLS 批次已占 TCP 443，兜底让开。
                         let reality_count = 20_usize.saturating_sub(result.created_count);
                         match ConfigManager::batch_create_xhttp_reality_enhanced(
                             reality_count,
                             ip_version,
-                            false,
+                            padding_prefers_443(alpn),
                         )
                         .await
                         {
@@ -859,6 +866,16 @@ fn send_progress(tx: &UnboundedSender<String>, step: u8, total: u8, msg: impl In
 mod tests {
     use crate::core::security::acme::{CertPaths, XhttpDeployMode};
     use std::path::PathBuf;
+
+    /// H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，Reality 兜底应优先用它；
+    /// H2 的 TLS 批次占 TCP 443，Reality 兜底必须让开。
+    #[test]
+    fn padding_prefers_443_only_for_h3() {
+        use crate::core::xray::config::XhttpAlpn;
+
+        assert!(!super::padding_prefers_443(XhttpAlpn::H2));
+        assert!(super::padding_prefers_443(XhttpAlpn::H3));
+    }
 
     fn tls_mode(domain: &str) -> XhttpDeployMode {
         XhttpDeployMode::Tls {

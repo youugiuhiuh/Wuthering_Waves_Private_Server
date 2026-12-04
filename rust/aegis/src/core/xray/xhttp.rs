@@ -25,7 +25,7 @@ impl ConfigManager {
 
         let (country_code, port_443_available) = tokio::join!(
             geoip.get_country_code(),
-            crate::core::system::maintenance::MaintenanceManager::is_port_available(443),
+            crate::core::system::maintenance::MaintenanceManager::is_tcp_port_available(443),
         );
 
         let mut selector =

@@ -769,8 +769,23 @@ impl ConfigManager {
         String,
         Option<String>,
     )> {
+        // 该函数目前只被 Vision/XHTTP 调用，但按协议选择探测方向以保持正确：
+        // TCP 入站不应被 UDP 443 上的 H3 监听挡住，UDP 入站反之亦然。
+        let port_free = |p: u16| async move {
+            match proto {
+                Proto::Vision | Proto::XHTTP | Proto::XDrive => {
+                    crate::core::system::maintenance::MaintenanceManager::is_tcp_port_available(p)
+                        .await
+                }
+                Proto::Kcp | Proto::Hysteria2 => {
+                    crate::core::system::maintenance::MaintenanceManager::is_udp_port_available(p)
+                        .await
+                }
+            }
+        };
+
         let port: i32 = if let Some(pp) = preferred_port {
-            if crate::core::system::maintenance::MaintenanceManager::is_port_available(pp).await {
+            if port_free(pp).await {
                 pp as i32
             } else {
                 loop {
@@ -780,9 +795,7 @@ impl ConfigManager {
                     {
                         continue;
                     }
-                    if crate::core::system::maintenance::MaintenanceManager::is_port_available(p)
-                        .await
-                    {
+                    if port_free(p).await {
                         break p as i32;
                     }
                 }
@@ -795,8 +808,7 @@ impl ConfigManager {
                 {
                     continue;
                 }
-                if crate::core::system::maintenance::MaintenanceManager::is_port_available(p).await
-                {
+                if port_free(p).await {
                     break p as i32;
                 }
             }

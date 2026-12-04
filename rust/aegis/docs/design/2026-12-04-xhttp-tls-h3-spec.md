@@ -1,3 +1,5 @@
+> 已被 2026-12-04-xhttp-tls-h3-alpn-choice-delta.md 取代（H3 独立入口改为有域名流程内 H2/H3 选择）。
+
 # SPEC: XHTTP TLS H3（QUIC 原生节点）
 
 - 日期：2026-12-04
