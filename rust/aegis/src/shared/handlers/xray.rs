@@ -4325,54 +4325,61 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn xhttp_h3_init_shows_notice_and_buttons() {
-        let adapter = Arc::new(XdriveMockAdapter::default());
-        let event = CallbackEvent {
+    fn alpn_event(adapter: &Arc<XdriveMockAdapter>, data: &str) -> CallbackEvent {
+        CallbackEvent {
             adapter: adapter.clone(),
             target: TargetId("42".into()),
             user_id: "42".into(),
             msg_id: MessageId("100".into()),
-            data: "u_xhttp_h3_init".into(),
+            data: data.into(),
             callback_id: "cb_1".into(),
             session_timeout_secs: 60,
-        };
-
-        let res = handle_xhttp_h3_init(&event).await.unwrap();
-        assert_eq!(res, HandlerAction::Done);
-
-        let sent = adapter.sent.lock().unwrap().clone();
-        let text = sent.last().expect("应编辑消息显示前置说明");
-        assert!(text.contains("XHTTP TLS H3"), "前置说明标题缺失: {text}");
-        assert!(text.contains("UDP 443"), "前置说明应含 UDP 443: {text}");
-        assert_ne!(
-            text.as_str(),
-            "xray.xhttp_h3_notice",
-            "i18n key 未渲染，泄漏原始 key"
-        );
-
-        let buttons = adapter.button_data.lock().unwrap().clone();
-        assert_eq!(buttons, vec!["u_xhttp_h3_begin", "m_batch_menu"]);
+        }
     }
 
+    fn alpn_state(adapter: &Arc<XdriveMockAdapter>) -> AppState {
+        AppState::new(
+            None,
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        )
+    }
+
+    /// H3 说明页的返回回 H2/H3 选择；选择页自身的返回回「有域名」。
+
     #[test]
-    fn xhttp_h3_i18n_keys_exist_in_all_locales() {
+    fn xhttp_h3_i18n_keys_exist_and_render_in_all_locales() {
         let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
-        let keys = [
-            "batch_xhttp_h3",
-            "xhttp_h3_notice",
-            "xhttp_h3_continue",
-            "xhttp_h3_done",
-        ];
         for loc in ["en", "zh", "ja"] {
             let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
                 .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
-            for key in keys {
-                assert!(
-                    text.contains(&format!("\n  {key}:")),
-                    "{loc}.yml 缺少 xray.{key}"
-                );
+            let value = |key: &str| -> String {
+                let prefix = format!("  {key}: \"");
+                let line = text
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("{loc}.yml 缺少 xray.{key}"));
+                line[prefix.len()..].trim_end_matches('"').to_string()
+            };
+
+            let title = value("xhttp_tls_alpn_title");
+            assert!(
+                title.contains("TLS") && !title.contains("%{"),
+                "{loc} title: {title}"
+            );
+            assert_eq!(value("xhttp_tls_alpn_h2"), "H2 (TCP)", "{loc}");
+            assert_eq!(value("xhttp_tls_alpn_h3"), "H3 (QUIC)", "{loc}");
+            for key in ["xhttp_h3_notice", "xhttp_h3_continue", "xhttp_h3_done"] {
+                assert!(!value(key).is_empty(), "{loc}.yml xray.{key} 为空");
             }
+            assert!(
+                !text.contains("\n  batch_xhttp_h3:"),
+                "{loc}.yml 仍含独立 H3 菜单文案"
+            );
         }
     }
 
@@ -4438,64 +4445,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xhttp_h3_batch_menu_has_h3_entry() {
+    async fn xhttp_h3_batch_menu_has_no_standalone_entry() {
         let adapter = Arc::new(XdriveMockAdapter::default());
-        let event = CallbackEvent {
-            adapter: adapter.clone(),
-            target: TargetId("42".into()),
-            user_id: "42".into(),
-            msg_id: MessageId("100".into()),
-            data: "m_batch_menu".into(),
-            callback_id: "cb_1".into(),
-            session_timeout_secs: 60,
-        };
-
-        handle_batch_menu(&event).await.unwrap();
+        handle_batch_menu(&alpn_event(&adapter, "m_batch_menu"))
+            .await
+            .unwrap();
         let buttons = adapter.button_data.lock().unwrap().clone();
         assert!(
-            buttons.contains(&"u_xhttp_h3_init".to_string()),
-            "批量菜单缺少 H3 入口: {buttons:?}"
+            !buttons.contains(&"u_xhttp_h3_init".to_string()),
+            "批量菜单不应再有独立 H3 入口: {buttons:?}"
         );
     }
 
     #[tokio::test]
-    async fn xhttp_h3_begin_starts_h3_domain_input_and_prompts() {
-        let adapter = Arc::new(XdriveMockAdapter::default());
-        let state = AppState::new(
-            None,
-            None,
-            None,
-            Arc::new(NoopDestruct),
-            None,
-            60,
-            adapter.clone(),
-        );
-        let event = CallbackEvent {
-            adapter: adapter.clone(),
-            target: TargetId("42".into()),
-            user_id: "42".into(),
-            msg_id: MessageId("100".into()),
-            data: "u_xhttp_h3_begin".into(),
-            callback_id: "cb_1".into(),
-            session_timeout_secs: 60,
-        };
+    async fn xhttp_h3_begin_starts_flow_source_and_prompts() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::XhttpH3),
+            ("one_click", DomainFlowSource::OneClickH3),
+        ] {
+            let data = format!("u_xhttp_h3_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
 
-        let res = handle_xhttp_h3_begin(&event, &state).await.unwrap();
-        assert_eq!(res, HandlerAction::Done);
+            handle_xhttp_h3_begin(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
 
-        let snapshot = state
-            .domain_input_snapshot("42")
-            .await
-            .expect("应启动域名输入");
-        assert_eq!(snapshot.source, DomainFlowSource::XhttpH3);
-        assert_eq!(snapshot.step, DomainInputStep::AwaitDomain);
-
-        let sent = adapter.sent.lock().unwrap().clone();
-        assert_eq!(
-            sent.last().map(String::as_str),
-            Some(t!("domain.input_prompt").as_ref()),
-            "应发送域名输入提示"
-        );
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("应启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
     }
 
     #[test]
