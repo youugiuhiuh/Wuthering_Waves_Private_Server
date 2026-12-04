@@ -6,7 +6,7 @@ use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::system::operations::{Operations, REBOOT_FLAG};
 use crate::core::system::upgrade::UpgradeManager;
 use crate::core::types::IpVersion;
-use crate::core::xray::config::ConfigManager;
+use crate::core::xray::config::{ConfigManager, XhttpAlpn};
 use crate::core::xray::installer::RealityInstallerInternal;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
 use rust_i18n::t;
@@ -643,8 +643,13 @@ pub async fn run_one_click(
                         ip_version.label()
                     ),
                 );
-                match ConfigManager::batch_create_xhttp_tls_enhanced(domain, cert_paths, ip_version)
-                    .await
+                match ConfigManager::batch_create_xhttp_tls_enhanced(
+                    domain,
+                    cert_paths,
+                    ip_version,
+                    XhttpAlpn::H2,
+                )
+                .await
                 {
                     Ok(result) => {
                         all_links.extend(result.links);

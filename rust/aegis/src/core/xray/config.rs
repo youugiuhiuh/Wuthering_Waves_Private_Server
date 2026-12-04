@@ -80,6 +80,50 @@ pub enum Proto {
     XDrive,
 }
 
+/// XHTTP over TLS 的 ALPN 变体。
+///
+/// H2 走 TCP（`["h2", "http/1.1"]`），H3 让 Xray 原生监听 UDP/QUIC（`["h3"]`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XhttpAlpn {
+    H2,
+    H3,
+}
+
+impl XhttpAlpn {
+    fn alpn(self) -> Value {
+        match self {
+            Self::H2 => json!(["h2", "http/1.1"]),
+            Self::H3 => json!(["h3"]),
+        }
+    }
+
+    fn min_version(self) -> &'static str {
+        match self {
+            Self::H2 => "1.2",
+            Self::H3 => "1.3",
+        }
+    }
+
+    /// H2 必须显式 `packet-up`，不能依赖 `auto`。
+    ///
+    /// `auto` 在 TLS + H2 下会选中 `stream-up`，而 `stream-up` 需要 h2c 全双工保活；
+    /// Cloudflare 回源是 HTTP/1.1 半双工，服务端一旦回包连接就被掐断（XTLS/Xray-core#4359）。
+    /// H3 无上下行分离时官方推荐 `stream-one`。
+    fn mode(self) -> &'static str {
+        match self {
+            Self::H2 => "packet-up",
+            Self::H3 => "stream-one",
+        }
+    }
+
+    fn link_alpn(self) -> &'static str {
+        match self {
+            Self::H2 => "h2",
+            Self::H3 => "h3",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigManager;
 
@@ -366,12 +410,62 @@ impl ConfigManager {
         ip_version: IpVersion,
         path: &str,
     ) -> Value {
+        Self::build_tls_xhttp_inbound_with_alpn(
+            tag,
+            port,
+            uuid,
+            email,
+            domain,
+            certs,
+            ip_version,
+            path,
+            XhttpAlpn::H2,
+        )
+    }
+
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn build_tls_xhttp_inbound_with_alpn(
+        tag: &str,
+        port: i32,
+        uuid: &str,
+        email: &str,
+        domain: &str,
+        certs: &CertPaths,
+        ip_version: IpVersion,
+        path: &str,
+        alpn: XhttpAlpn,
+    ) -> Value {
         let listen_ip = match ip_version {
             IpVersion::IPv4 => "0.0.0.0",
             IpVersion::IPv6 | IpVersion::SplitStackV6Primary | IpVersion::SplitStackV4Primary => {
                 "::"
             }
         };
+
+        let mut stream_settings = json!({
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+                "serverName": domain,
+                "alpn": alpn.alpn(),
+                "minVersion": alpn.min_version(),
+                "certificates": [{
+                    "certificateFile": certs.fullchain.to_string_lossy(),
+                    "keyFile": certs.privkey.to_string_lossy()
+                }]
+            },
+            "xhttpSettings": {
+                "host": "",
+                "path": path,
+                "mode": alpn.mode()
+            }
+        });
+        if alpn == XhttpAlpn::H3 {
+            // 默认 100 条 QUIC 流会让新会话等待（XTLS/Xray-core#7397）。
+            stream_settings["finalmask"] = json!({
+                "quicParams": { "maxIncomingStreams": 4096 }
+            });
+        }
 
         json!({
             "listen": listen_ip,
@@ -385,31 +479,7 @@ impl ConfigManager {
                 }],
                 "decryption": "none"
             },
-            "streamSettings": {
-                "network": "xhttp",
-                "security": "tls",
-                "tlsSettings": {
-                    "serverName": domain,
-                    "alpn": ["h2", "http/1.1"],
-                    "minVersion": "1.2",
-                    "certificates": [{
-                        "certificateFile": certs.fullchain.to_string_lossy(),
-                        "keyFile": certs.privkey.to_string_lossy()
-                    }]
-                },
-                "xhttpSettings": {
-                    "host": "",
-                    "path": path,
-                    // 显式 `packet-up`，不能依赖 `auto`。
-                    //
-                    // `auto` 在 TLS + H2 下会选中 `stream-up`，而 `stream-up`
-                    // 需要 h2c 全双工保活；Cloudflare 回源是 HTTP/1.1 半双工，
-                    // 服务端一旦回包连接就被掐断（XTLS/Xray-core#4359）。
-                    // 官方结论：「无法穿透其它 CDN 或反代软件的话，建议 mode
-                    // 选 packet-up，兼容性最强」。
-                    "mode": "packet-up"
-                }
-            },
+            "streamSettings": stream_settings,
             "sniffing": {
                 "enabled": true,
                 "destOverride": ["http", "tls", "quic"],
@@ -426,6 +496,18 @@ impl ConfigManager {
         email: &str,
         path: &str,
     ) -> String {
+        Self::generate_client_link_tls_with_alpn(uuid, domain, port, email, path, XhttpAlpn::H2)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn generate_client_link_tls_with_alpn(
+        uuid: &str,
+        domain: &str,
+        port: i32,
+        email: &str,
+        path: &str,
+        alpn: XhttpAlpn,
+    ) -> String {
         let domain = AcmeManager::validate_domain(domain).expect("domain must be valid ASCII");
         let encoded_sni = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
         let encoded_host = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
@@ -433,13 +515,21 @@ impl ConfigManager {
         let encoded_email = utf8_percent_encode(email, NON_ALPHANUMERIC).to_string();
 
         format!(
-            // 链接也显式带 `mode=packet-up`，避免客户端按 `auto` 选中
-            // `stream-up` 而过 CF 失败（同 #4359）。
-            "vless://{}@{}:{}?encryption=none&security=tls&sni={}&fp=chrome&alpn=h2&type=xhttp&host={}&path={}&mode=packet-up#{}",
-            uuid, domain, port, encoded_sni, encoded_host, encoded_path, encoded_email
+            // 链接同样显式带 `mode`，避免客户端按 `auto` 选中错误模式（同 #4359）。
+            "vless://{}@{}:{}?encryption=none&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}#{}",
+            uuid,
+            domain,
+            port,
+            encoded_sni,
+            alpn.link_alpn(),
+            encoded_host,
+            encoded_path,
+            alpn.mode(),
+            encoded_email
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn build_tls_xhttp_node(
         index: usize,
         port: i32,
@@ -449,14 +539,45 @@ impl ConfigManager {
         ip_version: IpVersion,
         path: &str,
     ) -> (Value, String) {
-        let uuid_short = Self::uuid_short_prefix(uuid);
-        let email = format!("{}-vless_xhttp_tls", uuid_short);
-        let tag = format!("XHTTP-{}-{}", uuid_short, index);
+        Self::build_tls_xhttp_node_with_alpn(
+            index,
+            port,
+            uuid,
+            domain,
+            certs,
+            ip_version,
+            path,
+            XhttpAlpn::H2,
+        )
+    }
 
-        let config = Self::build_tls_xhttp_inbound(
-            &tag, port, uuid, &email, domain, certs, ip_version, path,
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn build_tls_xhttp_node_with_alpn(
+        index: usize,
+        port: i32,
+        uuid: &str,
+        domain: &str,
+        certs: &CertPaths,
+        ip_version: IpVersion,
+        path: &str,
+        alpn: XhttpAlpn,
+    ) -> (Value, String) {
+        let uuid_short = Self::uuid_short_prefix(uuid);
+        let (email, tag) = match alpn {
+            XhttpAlpn::H2 => (
+                format!("{}-vless_xhttp_tls", uuid_short),
+                format!("XHTTP-{}-{}", uuid_short, index),
+            ),
+            XhttpAlpn::H3 => (
+                format!("{}-vless_xhttp_h3", uuid_short),
+                format!("XHTTP-H3-{}-{}", uuid_short, index),
+            ),
+        };
+
+        let config = Self::build_tls_xhttp_inbound_with_alpn(
+            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn,
         );
-        let link = Self::generate_client_link_tls(uuid, domain, port, &email, path);
+        let link = Self::generate_client_link_tls_with_alpn(uuid, domain, port, &email, path, alpn);
         (config, link)
     }
 
@@ -2168,6 +2289,82 @@ mod tests {
             json!(["h2", "http/1.1"])
         );
         assert_eq!(value["streamSettings"]["tlsSettings"]["minVersion"], "1.2");
+        assert!(value["streamSettings"].get("finalmask").is_none());
+    }
+
+    #[test]
+    fn tls_xhttp_h3_inbound_uses_quic_settings() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let value = ConfigManager::build_tls_xhttp_inbound_with_alpn(
+            "XHTTP-H3-abcd-0",
+            443,
+            "uuid",
+            "mail",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        let stream = &value["streamSettings"];
+        assert_eq!(stream["tlsSettings"]["alpn"], json!(["h3"]));
+        assert_eq!(stream["tlsSettings"]["minVersion"], "1.3");
+        assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
+        assert_eq!(
+            stream["finalmask"]["quicParams"]["maxIncomingStreams"], 4096,
+            "H3 需要抬高 QUIC 流上限（XTLS/Xray-core#7397）"
+        );
+        assert!(stream.get("realitySettings").is_none());
+    }
+
+    #[test]
+    fn tls_xhttp_h3_link_uses_h3_and_stream_one() {
+        let link = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        assert!(link.contains("alpn=h3"), "实际: {link}");
+        assert!(link.contains("mode=stream-one"), "实际: {link}");
+        for forbidden in ["pbk=", "sid=", "pqv=", "flow=", "alpn=h2"] {
+            assert!(
+                !link.contains(forbidden),
+                "H3 链接不应包含 {forbidden}: {link}"
+            );
+        }
+    }
+
+    #[test]
+    fn tls_xhttp_h3_node_uses_h3_tag_and_email() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+            0,
+            443,
+            "12345678-abcd-4abc-8def-1234567890ab",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
+        assert_eq!(
+            config["settings"]["clients"][0]["email"], "12345678-vless_xhttp_h3",
+            "inbound 客户端 email 应与链接一致"
+        );
+        assert!(
+            link.ends_with("#12345678%2Dvless%5Fxhttp%5Fh3"),
+            "实际: {link}"
+        );
     }
 
     /// 回归：XHTTP+TLS 服务端必须显式写 `packet-up`，不能依赖 `auto`。

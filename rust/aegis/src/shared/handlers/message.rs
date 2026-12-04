@@ -90,7 +90,7 @@ pub async fn handle_message(
         // 自定义放行（添加 / 自检）与 ACME 共用 AwaitDomain 这一步输入，但语义完全不同：
         // ACME 分支会把输入当作「要签发证书的域名」。因此必须【先按来源分流】，
         // 否则用户在「添加放行域名」里输入 decodo.cn 会被拿去申请证书（可能真的签发）。
-        // 这里显式列出 ACME 的两个来源（而不是用 `_`）是为了：日后新增来源时必须回来
+        // 这里显式列出 ACME 的三个来源（而不是用 `_`）是为了：日后新增来源时必须回来
         // 决定它走写盘还是只读分支，编译器会把这件事顶到眼前。
         match domain_state.source {
             DomainFlowSource::CustomAllowlist => {
@@ -109,7 +109,9 @@ pub async fn handle_message(
             DomainFlowSource::Xdns => {
                 return handle_xdns_domain_input(adapter, target, text, state, target_str).await;
             }
-            DomainFlowSource::Standalone | DomainFlowSource::OneClick => {}
+            DomainFlowSource::Standalone
+            | DomainFlowSource::OneClick
+            | DomainFlowSource::XhttpH3 => {}
         }
 
         match domain_state.step {

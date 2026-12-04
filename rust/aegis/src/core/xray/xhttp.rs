@@ -3,7 +3,7 @@ use rand::RngExt;
 
 use rand::rngs::StdRng;
 
-use super::config::{ConfigManager, Proto};
+use super::config::{ConfigManager, Proto, XhttpAlpn};
 use crate::core::security::acme::AcmeManager;
 use crate::core::security::acme::CertPaths;
 use crate::core::types::{BatchCreationResult, IpVersion};
@@ -97,11 +97,17 @@ impl ConfigManager {
         domain: &str,
         certs: &CertPaths,
         ip_version: IpVersion,
+        alpn: XhttpAlpn,
     ) -> Result<BatchCreationResult> {
         let _ = AcmeManager::validate_domain(domain)?;
 
         let provider = AcmeManager::configured_provider_for_domain(domain)?;
-        let cdn_ports: &[u16] = provider.as_ref().map(|p| p.cdn_ports()).unwrap_or_default();
+        // H3 is direct-only, so it always prefers UDP 443 regardless of CDN provider.
+        const H3_DEFAULT_PORTS: &[u16] = &[443];
+        let cdn_ports: &[u16] = match alpn {
+            XhttpAlpn::H3 => H3_DEFAULT_PORTS,
+            XhttpAlpn::H2 => provider.as_ref().map(|p| p.cdn_ports()).unwrap_or_default(),
+        };
 
         if cdn_ports.is_empty() {
             anyhow::bail!(
@@ -109,47 +115,86 @@ impl ConfigManager {
             );
         }
 
+        let probe = port_policy(alpn);
+
         let mut rng = rand::make_rng::<StdRng>();
         let mut links = Vec::new();
         let mut batch_configs = Vec::new();
 
         for (i, &cdn_port) in cdn_ports.iter().enumerate() {
-            let port: i32 =
-                if crate::core::system::maintenance::MaintenanceManager::is_port_available(cdn_port)
-                    .await
-                {
-                    cdn_port as i32
-                } else {
-                    loop {
-                        let p = rng.random_range(10000..60000);
-                        if crate::core::xray::port_allocator::PortAllocator::is_port_in_locked_range(p).await {
-                            continue;
-                        }
-                        if crate::core::system::maintenance::MaintenanceManager::is_port_available(
+            let port_free = |p: u16| async move {
+                match probe {
+                    PortProbe::Tcp => {
+                        crate::core::system::maintenance::MaintenanceManager::is_tcp_port_available(
                             p,
                         )
                         .await
-                        {
-                            break p as i32;
-                        }
                     }
-                };
+                    PortProbe::Udp => {
+                        crate::core::system::maintenance::MaintenanceManager::is_udp_port_available(
+                            p,
+                        )
+                        .await
+                    }
+                }
+            };
+
+            let port: i32 = if port_free(cdn_port).await {
+                cdn_port as i32
+            } else {
+                loop {
+                    let p = rng.random_range(10000..60000);
+                    if crate::core::xray::port_allocator::PortAllocator::is_port_in_locked_range(p)
+                        .await
+                    {
+                        continue;
+                    }
+                    if port_free(p).await {
+                        break p as i32;
+                    }
+                }
+            };
 
             let uuid = ConfigManager::generate_wwps_uuid().await?;
             let path = ConfigManager::generate_random_path();
 
-            let (config, link) = ConfigManager::build_tls_xhttp_node(
-                i, port, &uuid, domain, certs, ip_version, &path,
+            let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+                i, port, &uuid, domain, certs, ip_version, &path, alpn,
             );
 
             batch_configs.push(config);
             links.push(link);
 
-            let _ =
-                crate::core::system::maintenance::MaintenanceManager::allow_port(cdn_port).await;
+            let _ = match probe {
+                PortProbe::Tcp => {
+                    crate::core::system::maintenance::MaintenanceManager::allow_port(port as u16)
+                        .await
+                }
+                PortProbe::Udp => {
+                    crate::core::system::maintenance::MaintenanceManager::allow_udp_port(
+                        port as u16,
+                    )
+                    .await
+                }
+            };
         }
 
         ConfigManager::create_standalone_config(batch_configs, links, Proto::XHTTP).await
+    }
+}
+
+/// Port probe/firewall policy: H3 only uses UDP (QUIC); H2 uses TCP only, so an
+/// H3 UDP listener on 443 does not push the H2 node onto a random port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortProbe {
+    Tcp,
+    Udp,
+}
+
+fn port_policy(alpn: XhttpAlpn) -> PortProbe {
+    match alpn {
+        XhttpAlpn::H2 => PortProbe::Tcp,
+        XhttpAlpn::H3 => PortProbe::Udp,
     }
 }
 
@@ -157,7 +202,13 @@ impl ConfigManager {
 mod tests {
     use crate::core::security::acme::CertPaths;
     use crate::core::types::{DnsProvider, IpVersion};
-    use crate::core::xray::config::ConfigManager;
+    use crate::core::xray::config::{ConfigManager, XhttpAlpn};
+
+    #[test]
+    fn port_policy_matches_alpn_transport() {
+        assert_eq!(super::port_policy(XhttpAlpn::H2), super::PortProbe::Tcp);
+        assert_eq!(super::port_policy(XhttpAlpn::H3), super::PortProbe::Udp);
+    }
 
     #[test]
     fn build_tls_node_returns_matching_config_and_link() {

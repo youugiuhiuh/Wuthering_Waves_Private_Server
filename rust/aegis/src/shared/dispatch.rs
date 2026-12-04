@@ -308,7 +308,7 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
     if let MessageAction::DomainReady { source, mode } = &action {
         let source_val = *source;
         match source_val {
-            DomainFlowSource::Standalone => {
+            DomainFlowSource::Standalone | DomainFlowSource::XhttpH3 => {
                 if let XhttpDeployMode::Tls { domain, cert_paths } = mode {
                     let adapter = msg.adapter.clone();
                     let target = msg.target.clone();
@@ -316,11 +316,7 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
                     let cert_paths = cert_paths.clone();
                     tokio::spawn(async move {
                         if let Err(e) = handlers::xray::run_standalone_xhttp_tls(
-                            domain,
-                            cert_paths,
-                            DomainFlowSource::Standalone,
-                            adapter,
-                            target,
+                            domain, cert_paths, source_val, adapter, target,
                         )
                         .await
                         {
@@ -933,6 +929,15 @@ mod tests {
         assert_eq!(
             domain_resume_target(&action_oneclick),
             Some(DomainFlowSource::OneClick)
+        );
+
+        let action_h3 = MessageAction::DomainReady {
+            source: DomainFlowSource::XhttpH3,
+            mode: tls_mode("example.com"),
+        };
+        assert_eq!(
+            domain_resume_target(&action_h3),
+            Some(DomainFlowSource::XhttpH3)
         );
     }
 
