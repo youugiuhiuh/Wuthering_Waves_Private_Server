@@ -26,7 +26,7 @@ use std::path::PathBuf;
 pub async fn run_standalone_xhttp_tls(
     domain: String,
     certs: CertPaths,
-    _source: DomainFlowSource,
+    source: DomainFlowSource,
     adapter: Arc<dyn BotAdapter>,
     target: TargetId,
 ) -> anyhow::Result<()> {
@@ -56,6 +56,7 @@ pub async fn run_standalone_xhttp_tls(
         .map(|p| p.cdn_ports().len())
         .unwrap_or(0);
 
+    let alpn = alpn_for_source(source);
     let _ = adapter
         .send_message(
             &target,
@@ -63,7 +64,10 @@ pub async fn run_standalone_xhttp_tls(
                 text: t!(
                     "xray.gen_progress",
                     "0" => tls_count,
-                    "1" => "TLS",
+                    "1" => match alpn {
+                        XhttpAlpn::H3 => "XHTTP TLS H3",
+                        XhttpAlpn::H2 => "TLS",
+                    },
                     "2" => ip_str.as_str()
                 )
                 .into_owned(),
@@ -73,8 +77,7 @@ pub async fn run_standalone_xhttp_tls(
         .await;
 
     let res =
-        ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, XhttpAlpn::H2)
-            .await;
+        ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, alpn).await;
 
     match res {
         Ok(result) => {
@@ -101,9 +104,20 @@ pub async fn run_standalone_xhttp_tls(
                 }
             }
 
-            let mut result_msg =
-                t!("xray.tls_batch_done", "0" => result.created_count, "1" => domain.as_str())
-                    .into_owned();
+            let mut result_msg = match alpn {
+                XhttpAlpn::H3 => t!(
+                    "xray.xhttp_h3_done",
+                    "0" => result.created_count,
+                    "1" => domain.as_str()
+                )
+                .into_owned(),
+                XhttpAlpn::H2 => t!(
+                    "xray.tls_batch_done",
+                    "0" => result.created_count,
+                    "1" => domain.as_str()
+                )
+                .into_owned(),
+            };
 
             if let Some(filename) = result.config_file {
                 result_msg.push_str(&format!(
@@ -498,6 +512,13 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
     }
 }
 
+fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
+    match source {
+        DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        _ => XhttpAlpn::H2,
+    }
+}
+
 fn one_click_domain_no_mode(data: &str) -> Option<XhttpDeployMode> {
     data.strip_prefix("xhttp_domain_no:")?;
     (parse_domain_source(data) == Some(DomainFlowSource::OneClick))
@@ -727,6 +748,10 @@ async fn handle_batch_menu(event: &CallbackEvent) -> HandlerResult {
                 data: "u_xhttp_batch_init".into(),
             },
         ],
+        vec![InlineButton {
+            text: t!("xray.batch_xhttp_h3").into(),
+            data: "u_xhttp_h3_init".into(),
+        }],
         vec![
             InlineButton {
                 text: t!("xray.batch_kcp").into(),
@@ -1898,6 +1923,52 @@ async fn handle_batch_init(event: &CallbackEvent) -> HandlerResult {
 
 async fn handle_xhttp_batch_init(event: &CallbackEvent) -> HandlerResult {
     show_domain_choice(event, DomainFlowSource::Standalone).await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_xhttp_h3_init(event: &CallbackEvent) -> HandlerResult {
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.xhttp_h3_continue").into(),
+            data: "u_xhttp_h3_begin".into(),
+        }],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: "m_batch_menu".into(),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xhttp_h3_notice", "0" => "443").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_xhttp_h3_begin(event: &CallbackEvent, state: &AppState) -> HandlerResult {
+    state
+        .start_domain_input(
+            event.target.0.clone(),
+            DomainFlowSource::XhttpH3,
+            std::time::Instant::now(),
+        )
+        .await;
+    event
+        .adapter
+        .send_message(
+            &event.target,
+            MessageContent {
+                text: t!("domain.input_prompt").into_owned(),
+                markup: None,
+            },
+        )
+        .await?;
     Ok(HandlerAction::Done)
 }
 
@@ -3820,6 +3891,8 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_batch_ip_init:") => handle_batch_ip_init(event).await,
         d if d.starts_with("u_batch_exec:") => handle_batch_exec(event).await,
         "u_xhttp_batch_init" => handle_xhttp_batch_init(event).await,
+        "u_xhttp_h3_init" => handle_xhttp_h3_init(event).await,
+        "u_xhttp_h3_begin" => handle_xhttp_h3_begin(event, state).await,
         d if d.starts_with("u_xhttp_batch_ip_init:") => handle_xhttp_batch_ip_init(event).await,
         d if d.starts_with("u_xhttp_batch_exec:") => handle_xhttp_batch_exec(event).await,
         "u_hy2_batch_init" => handle_hy2_batch_init(event).await,
@@ -4152,6 +4225,71 @@ mod tests {
             parse_domain_source("xhttp_domain_no:xhttp_h3"),
             Some(DomainFlowSource::XhttpH3)
         );
+    }
+
+    #[test]
+    fn xhttp_h3_source_selects_h3_alpn() {
+        assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
+        for source in [
+            DomainFlowSource::Standalone,
+            DomainFlowSource::OneClick,
+            DomainFlowSource::CustomAllowlist,
+            DomainFlowSource::CustomAllowlistCheck,
+            DomainFlowSource::Xdns,
+        ] {
+            assert_eq!(alpn_for_source(source), XhttpAlpn::H2, "{source:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_init_shows_notice_and_buttons() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("42".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_xhttp_h3_init".into(),
+            callback_id: "cb_1".into(),
+            session_timeout_secs: 60,
+        };
+
+        let res = handle_xhttp_h3_init(&event).await.unwrap();
+        assert_eq!(res, HandlerAction::Done);
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        let text = sent.last().expect("应编辑消息显示前置说明");
+        assert!(text.contains("XHTTP TLS H3"), "前置说明标题缺失: {text}");
+        assert!(text.contains("UDP 443"), "前置说明应含 UDP 443: {text}");
+        assert_ne!(
+            text.as_str(),
+            "xray.xhttp_h3_notice",
+            "i18n key 未渲染，泄漏原始 key"
+        );
+
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        assert_eq!(buttons, vec!["u_xhttp_h3_begin", "m_batch_menu"]);
+    }
+
+    #[test]
+    fn xhttp_h3_i18n_keys_exist_in_all_locales() {
+        let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
+        let keys = [
+            "batch_xhttp_h3",
+            "xhttp_h3_notice",
+            "xhttp_h3_continue",
+            "xhttp_h3_done",
+        ];
+        for loc in ["en", "zh", "ja"] {
+            let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
+                .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
+            for key in keys {
+                assert!(
+                    text.contains(&format!("\n  {key}:")),
+                    "{loc}.yml 缺少 xray.{key}"
+                );
+            }
+        }
     }
 
     #[test]
