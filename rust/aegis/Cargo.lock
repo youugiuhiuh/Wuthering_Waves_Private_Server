@@ -5195,8 +5195,7 @@ dependencies = [
 [[package]]
 name = "teloxide-macros"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300fadcaf0c182f19b5ca10bf23a45dc9a48925f00c704405fd90ee2c03942f9"
+source = "git+https://github.com/Enucatl/teloxide?rev=6f9981b44e6cedc8a11bb2be0c68972996a4cea4#6f9981b44e6cedc8a11bb2be0c68972996a4cea4"
 dependencies = [
  "heck",
  "proc-macro2",

@@ -121,6 +121,11 @@ lto = "thin"
 debug = 1
 strip = "symbols"
 
+# 临时：teloxide-macros 0.10.0 对 String 参数在 rustc 1.100 误报 unreachable_code。
+# 固定到上游修复 PR #1486 的提交，等 teloxide 发版后删除本段。
+[patch.crates-io]
+teloxide-macros = { git = "https://github.com/Enucatl/teloxide", rev = "6f9981b44e6cedc8a11bb2be0c68972996a4cea4" }
+
 [lints.rust]
 unsafe_code = "allow"
 
