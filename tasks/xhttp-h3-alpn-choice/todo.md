@@ -9,12 +9,12 @@ Baseline: `a5a8271`（待 nextest 结果填入）
 
 ## Phase 0 — 基线
 
-- [ ] B0 基线测试干净
+- [x] B0 基线测试干净：`a5a8271` → 1486 passed, 1 skipped（首跑 flake，重跑绿）
   - Verify：`cargo nextest run --cargo-profile fast-test`
 
 ## Phase 1 — Core
 
-- [ ] Task 1 一键部署 H3 plumbing
+- [x] Task 1 一键部署 H3 plumbing — `bcab2ea` + `95871da`，review Approved
   - Acceptance：`OneClickH3`；ACME 路径；`run_one_click(alpn)`；DomainReady H2/H3；H3 文案
   - Verify：`cargo nextest run -E 'test(acme_sources) | test(one_click)' --cargo-profile fast-test` + `cargo check --lib`
   - Files：`types.rs`、`message.rs`、`dispatch.rs`、`ops.rs`、`xray.rs`（调用点）
