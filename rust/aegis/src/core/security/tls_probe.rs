@@ -21,6 +21,13 @@ pub struct TlsProbeResult {
 
 static TLS_PROBE_CACHE: Lazy<DashMap<String, TlsProbeResult>> = Lazy::new(DashMap::new);
 
+// rustls 0.23.48 弃用 ring provider（推荐带后量子算法的 aws-lc-rs）；
+// 本项目构建约束不引入 aws-lc-sys，继续用 ring。
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 #[derive(Debug)]
 struct NoCertificateVerification;
 
@@ -46,7 +53,7 @@ impl ServerCertVerifier for NoCertificateVerification {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &ring_provider().signature_verification_algorithms,
         )
     }
 
@@ -60,12 +67,12 @@ impl ServerCertVerifier for NoCertificateVerification {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &ring_provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        ring_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -83,7 +90,7 @@ async fn rustls_handshake(
         .with_context(|| format!("TLS probe connect failed to {}", addr))?;
 
     let config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(ring_provider()))
             .with_safe_default_protocol_versions()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))

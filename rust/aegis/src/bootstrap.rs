@@ -484,6 +484,9 @@ pub fn set_simplex_admin_id(config_dir: &Path, admin_id: i64) -> Result<()> {
 /// reqwest 构建 Client 时读 `CryptoProvider::get_default()`，读不到会直接 panic：
 /// "No rustls crypto provider is configured"（v1.5.9 线上启动即 abort）。
 /// 启动阶段装一次 ring provider；已装过时返回 Err，忽略即可。
+// rustls 0.23.48 弃用 ring provider（推荐带后量子算法的 aws-lc-rs）；
+// 本项目构建约束不引入 aws-lc-sys，继续用 ring。
+#[allow(deprecated)]
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

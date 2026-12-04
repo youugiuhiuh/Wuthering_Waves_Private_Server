@@ -242,6 +242,9 @@ async fn probe_tcp_inner() -> Result<TcpVerdict> {
     })
 }
 
+// rustls 0.23.48 弃用 ring provider（推荐带后量子算法的 aws-lc-rs）；
+// 本项目构建约束不引入 aws-lc-sys，继续用 ring。
+#[allow(deprecated)]
 fn rustls_ring_provider() -> tokio_rustls::rustls::crypto::CryptoProvider {
     tokio_rustls::rustls::crypto::ring::default_provider()
 }
