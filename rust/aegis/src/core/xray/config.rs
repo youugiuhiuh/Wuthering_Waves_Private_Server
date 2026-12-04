@@ -442,7 +442,7 @@ impl ConfigManager {
             }
         };
 
-        let stream_settings = json!({
+        let mut stream_settings = json!({
             "network": "xhttp",
             "security": "tls",
             "tlsSettings": {
@@ -460,6 +460,12 @@ impl ConfigManager {
                 "mode": alpn.mode()
             }
         });
+        if alpn == XhttpAlpn::H3 {
+            // 默认 100 条 QUIC 流会让新会话等待（XTLS/Xray-core#7397）。
+            stream_settings["finalmask"] = json!({
+                "quicParams": { "maxIncomingStreams": 4096 }
+            });
+        }
 
         json!({
             "listen": listen_ip,
@@ -557,8 +563,16 @@ impl ConfigManager {
         alpn: XhttpAlpn,
     ) -> (Value, String) {
         let uuid_short = Self::uuid_short_prefix(uuid);
-        let email = format!("{}-vless_xhttp_tls", uuid_short);
-        let tag = format!("XHTTP-{}-{}", uuid_short, index);
+        let (email, tag) = match alpn {
+            XhttpAlpn::H2 => (
+                format!("{}-vless_xhttp_tls", uuid_short),
+                format!("XHTTP-{}-{}", uuid_short, index),
+            ),
+            XhttpAlpn::H3 => (
+                format!("{}-vless_xhttp_h3", uuid_short),
+                format!("XHTTP-H3-{}-{}", uuid_short, index),
+            ),
+        };
 
         let config = Self::build_tls_xhttp_inbound_with_alpn(
             &tag, port, uuid, &email, domain, certs, ip_version, path, alpn,
@@ -2276,6 +2290,77 @@ mod tests {
         );
         assert_eq!(value["streamSettings"]["tlsSettings"]["minVersion"], "1.2");
         assert!(value["streamSettings"].get("finalmask").is_none());
+    }
+
+    #[test]
+    fn tls_xhttp_h3_inbound_uses_quic_settings() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let value = ConfigManager::build_tls_xhttp_inbound_with_alpn(
+            "XHTTP-H3-abcd-0",
+            443,
+            "uuid",
+            "mail",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        let stream = &value["streamSettings"];
+        assert_eq!(stream["tlsSettings"]["alpn"], json!(["h3"]));
+        assert_eq!(stream["tlsSettings"]["minVersion"], "1.3");
+        assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
+        assert_eq!(
+            stream["finalmask"]["quicParams"]["maxIncomingStreams"], 4096,
+            "H3 需要抬高 QUIC 流上限（XTLS/Xray-core#7397）"
+        );
+        assert!(stream.get("realitySettings").is_none());
+    }
+
+    #[test]
+    fn tls_xhttp_h3_link_uses_h3_and_stream_one() {
+        let link = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        assert!(link.contains("alpn=h3"), "实际: {link}");
+        assert!(link.contains("mode=stream-one"), "实际: {link}");
+        for forbidden in ["pbk=", "sid=", "pqv=", "flow=", "alpn=h2"] {
+            assert!(
+                !link.contains(forbidden),
+                "H3 链接不应包含 {forbidden}: {link}"
+            );
+        }
+    }
+
+    #[test]
+    fn tls_xhttp_h3_node_uses_h3_tag_and_email() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+            0,
+            443,
+            "12345678-abcd-4abc-8def-1234567890ab",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H3,
+        );
+        assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
+        assert!(
+            link.ends_with("#12345678%2Dvless%5Fxhttp%5Fh3"),
+            "实际: {link}"
+        );
     }
 
     /// 回归：XHTTP+TLS 服务端必须显式写 `packet-up`，不能依赖 `auto`。
