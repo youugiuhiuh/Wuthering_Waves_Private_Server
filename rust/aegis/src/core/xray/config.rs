@@ -2357,6 +2357,10 @@ mod tests {
             XhttpAlpn::H3,
         );
         assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
+        assert_eq!(
+            config["settings"]["clients"][0]["email"], "12345678-vless_xhttp_h3",
+            "inbound 客户端 email 应与链接一致"
+        );
         assert!(
             link.ends_with("#12345678%2Dvless%5Fxhttp%5Fh3"),
             "实际: {link}"

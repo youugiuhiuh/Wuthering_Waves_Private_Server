@@ -26,16 +26,29 @@ fn truncate_output(s: &str, max_len: usize) -> String {
     }
 }
 
+/// Which listener protocol a `netstat` probe should count as "in use".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortProbe {
+    Both,
+    Tcp,
+    Udp,
+}
+
 /// Whether `netstat` output lists `port` as in use.
 ///
-/// This keeps the original `is_port_available` semantics: any `:<port>`
-/// occurrence (TCP or UDP) counts. `udp_only` additionally restricts the match
-/// to `udp`/`udp6` rows, so a TCP listener is ignored for UDP checks.
-fn netstat_port_in_use(output: &str, port: u16, udp_only: bool) -> bool {
+/// `PortProbe::Both` keeps the original `is_port_available` semantics: any
+/// `:<port>` occurrence (TCP or UDP) counts. `Tcp`/`Udp` restrict the match to
+/// `tcp*`/`udp*` rows so the other protocol's listener is ignored.
+fn netstat_port_in_use(output: &str, port: u16, probe: PortProbe) -> bool {
     let needle = format!(":{}", port);
     output.lines().any(|line| {
         let line = line.trim_start();
-        (!udp_only || line.starts_with("udp")) && line.contains(&needle)
+        let protocol_matches = match probe {
+            PortProbe::Both => true,
+            PortProbe::Tcp => line.starts_with("tcp"),
+            PortProbe::Udp => line.starts_with("udp"),
+        };
+        protocol_matches && line.contains(&needle)
     })
 }
 
@@ -684,14 +697,22 @@ impl MaintenanceManager {
 
     pub async fn is_port_available(port: u16) -> bool {
         match run_cmd_output("netstat", &["-tunlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, false),
+            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Both),
+            Err(_) => true,
+        }
+    }
+
+    /// TCP-only probe: a UDP listener (e.g. an H3 node on 443) does not block it.
+    pub async fn is_tcp_port_available(port: u16) -> bool {
+        match run_cmd_output("netstat", &["-tlnp"], TIMEOUT_SHORT).await {
+            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Tcp),
             Err(_) => true,
         }
     }
 
     pub async fn is_udp_port_available(port: u16) -> bool {
         match run_cmd_output("netstat", &["-unlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, true),
+            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Udp),
             Err(_) => true,
         }
     }
@@ -1324,33 +1345,40 @@ udp        0      0 0.0.0.0:443             0.0.0.0:*                           
 ";
 
     #[test]
-    fn netstat_tcp_only_port_available_is_occupied() {
-        assert!(netstat_port_in_use(TCP_ONLY, 443, false));
+    fn netstat_both_probe_port_available_when_any_listener_on_port() {
+        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Both));
+        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Both));
+        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Both));
     }
 
     #[test]
-    fn netstat_udp_only_port_available_is_occupied() {
-        assert!(netstat_port_in_use(UDP_ONLY, 443, false));
+    fn netstat_tcp_probe_port_available_ignores_udp_listener() {
+        assert!(
+            !netstat_port_in_use(UDP_ONLY, 443, PortProbe::Tcp),
+            "仅 UDP 监听时 TCP 端口应可用"
+        );
+        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Tcp));
+        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Tcp));
     }
 
     #[test]
-    fn netstat_both_protocols_port_available_is_occupied() {
-        assert!(netstat_port_in_use(BOTH, 443, false));
+    fn netstat_udp_probe_port_available_ignores_tcp_listener() {
+        assert!(
+            !netstat_port_in_use(TCP_ONLY, 443, PortProbe::Udp),
+            "仅 TCP 监听时 UDP 端口应可用"
+        );
+        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Udp));
+        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Udp));
     }
 
     #[test]
-    fn netstat_tcp_only_udp_port_available_ignores_tcp() {
-        assert!(!netstat_port_in_use(TCP_ONLY, 443, true));
-    }
-
-    #[test]
-    fn netstat_udp_only_udp_port_available_detects_udp() {
-        assert!(netstat_port_in_use(UDP_ONLY, 443, true));
-    }
-
-    #[test]
-    fn netstat_both_protocols_udp_port_available_detects_udp() {
-        assert!(netstat_port_in_use(BOTH, 443, true));
+    fn netstat_free_port_available_for_every_probe() {
+        for probe in [PortProbe::Both, PortProbe::Tcp, PortProbe::Udp] {
+            assert!(
+                !netstat_port_in_use(BOTH, 8443, probe),
+                "{probe:?} 未监听端口应可用"
+            );
+        }
     }
 
     /// Startup must run the same reconciliation that `reload_core` does.

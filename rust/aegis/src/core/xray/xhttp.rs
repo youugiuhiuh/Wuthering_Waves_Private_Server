@@ -102,7 +102,12 @@ impl ConfigManager {
         let _ = AcmeManager::validate_domain(domain)?;
 
         let provider = AcmeManager::configured_provider_for_domain(domain)?;
-        let cdn_ports: &[u16] = provider.as_ref().map(|p| p.cdn_ports()).unwrap_or_default();
+        // H3 is direct-only, so it always prefers UDP 443 regardless of CDN provider.
+        const H3_DEFAULT_PORTS: &[u16] = &[443];
+        let cdn_ports: &[u16] = match alpn {
+            XhttpAlpn::H3 => H3_DEFAULT_PORTS,
+            XhttpAlpn::H2 => provider.as_ref().map(|p| p.cdn_ports()).unwrap_or_default(),
+        };
 
         if cdn_ports.is_empty() {
             anyhow::bail!(
@@ -110,7 +115,7 @@ impl ConfigManager {
             );
         }
 
-        let (udp_only, udp_firewall) = port_policy(alpn);
+        let probe = port_policy(alpn);
 
         let mut rng = rand::make_rng::<StdRng>();
         let mut links = Vec::new();
@@ -118,11 +123,19 @@ impl ConfigManager {
 
         for (i, &cdn_port) in cdn_ports.iter().enumerate() {
             let port_free = |p: u16| async move {
-                if udp_only {
-                    crate::core::system::maintenance::MaintenanceManager::is_udp_port_available(p)
+                match probe {
+                    PortProbe::Tcp => {
+                        crate::core::system::maintenance::MaintenanceManager::is_tcp_port_available(
+                            p,
+                        )
                         .await
-                } else {
-                    crate::core::system::maintenance::MaintenanceManager::is_port_available(p).await
+                    }
+                    PortProbe::Udp => {
+                        crate::core::system::maintenance::MaintenanceManager::is_udp_port_available(
+                            p,
+                        )
+                        .await
+                    }
                 }
             };
 
@@ -152,11 +165,17 @@ impl ConfigManager {
             batch_configs.push(config);
             links.push(link);
 
-            let _ = if udp_firewall {
-                crate::core::system::maintenance::MaintenanceManager::allow_udp_port(port as u16)
+            let _ = match probe {
+                PortProbe::Tcp => {
+                    crate::core::system::maintenance::MaintenanceManager::allow_port(port as u16)
+                        .await
+                }
+                PortProbe::Udp => {
+                    crate::core::system::maintenance::MaintenanceManager::allow_udp_port(
+                        port as u16,
+                    )
                     .await
-            } else {
-                crate::core::system::maintenance::MaintenanceManager::allow_port(port as u16).await
+                }
             };
         }
 
@@ -164,11 +183,18 @@ impl ConfigManager {
     }
 }
 
-/// 端口探测/放行策略：H3 只占用 UDP（QUIC），H2 走 TCP（同时兼容 UDP 探测）。
-fn port_policy(alpn: XhttpAlpn) -> (bool, bool) {
+/// Port probe/firewall policy: H3 only uses UDP (QUIC); H2 uses TCP only, so an
+/// H3 UDP listener on 443 does not push the H2 node onto a random port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortProbe {
+    Tcp,
+    Udp,
+}
+
+fn port_policy(alpn: XhttpAlpn) -> PortProbe {
     match alpn {
-        XhttpAlpn::H2 => (false, false),
-        XhttpAlpn::H3 => (true, true),
+        XhttpAlpn::H2 => PortProbe::Tcp,
+        XhttpAlpn::H3 => PortProbe::Udp,
     }
 }
 
@@ -180,8 +206,8 @@ mod tests {
 
     #[test]
     fn port_policy_matches_alpn_transport() {
-        assert_eq!(super::port_policy(XhttpAlpn::H2), (false, false));
-        assert_eq!(super::port_policy(XhttpAlpn::H3), (true, true));
+        assert_eq!(super::port_policy(XhttpAlpn::H2), super::PortProbe::Tcp);
+        assert_eq!(super::port_policy(XhttpAlpn::H3), super::PortProbe::Udp);
     }
 
     #[test]
