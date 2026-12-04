@@ -57,6 +57,9 @@ pub enum DomainFlowSource {
     /// XDNS 官方模式：输入的是用户自有域名（`t.example.com`），走 NS 委派 + 本机 UDP 53，
     /// 校验通过后进入解析器选择，绝不进入 ACME 证书路径。
     Xdns,
+    /// XHTTP TLS H3 (QUIC)：与 Standalone 共用同一条 ACME 证书流程，
+    /// 只在 `DomainReady` 之后按来源选择 ALPN（H2/H3）。
+    XhttpH3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

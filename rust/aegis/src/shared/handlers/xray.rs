@@ -460,6 +460,7 @@ pub async fn show_domain_choice(event: &CallbackEvent, source: DomainFlowSource)
         DomainFlowSource::CustomAllowlistCheck => "custom_allowlist_check",
         // XDNS 走自己的对话框（域名 → 解析器），不经过「是否申请证书」这个选择。
         DomainFlowSource::Xdns => "xdns",
+        DomainFlowSource::XhttpH3 => "xhttp_h3",
     };
     let buttons = vec![
         vec![InlineButton {
@@ -492,6 +493,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
     match source {
         "standalone" => Some(DomainFlowSource::Standalone),
         "one_click" => Some(DomainFlowSource::OneClick),
+        "xhttp_h3" => Some(DomainFlowSource::XhttpH3),
         _ => None,
     }
 }
@@ -4137,6 +4139,18 @@ mod tests {
             btn.text,
             format!("⬜ {}", t!("xray.routing_rule_essential_direct")),
             "按钮文案必须等于 xray.routing_rule_essential_direct"
+        );
+    }
+
+    #[test]
+    fn parse_domain_source_accepts_xhttp_h3() {
+        assert_eq!(
+            parse_domain_source("xhttp_domain_yes:xhttp_h3"),
+            Some(DomainFlowSource::XhttpH3)
+        );
+        assert_eq!(
+            parse_domain_source("xhttp_domain_no:xhttp_h3"),
+            Some(DomainFlowSource::XhttpH3)
         );
     }
 

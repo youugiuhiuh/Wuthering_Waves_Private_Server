@@ -109,7 +109,9 @@ pub async fn handle_message(
             DomainFlowSource::Xdns => {
                 return handle_xdns_domain_input(adapter, target, text, state, target_str).await;
             }
-            DomainFlowSource::Standalone | DomainFlowSource::OneClick => {}
+            DomainFlowSource::Standalone
+            | DomainFlowSource::OneClick
+            | DomainFlowSource::XhttpH3 => {}
         }
 
         match domain_state.step {
