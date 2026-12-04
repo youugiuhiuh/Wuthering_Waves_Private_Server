@@ -4293,6 +4293,128 @@ mod tests {
     }
 
     #[test]
+    fn xhttp_h3_copies_render_with_placeholders_and_warnings() {
+        let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
+        let fallback_token = [
+            ("zh", "回退"),
+            ("en", "falls back"),
+            ("ja", "フォールバック"),
+        ];
+        for (loc, fallback) in fallback_token {
+            let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
+                .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
+            let value = |key: &str| -> String {
+                let prefix = format!("  {key}: \"");
+                let line = text
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("{loc}.yml missing {key}"));
+                line[prefix.len()..].trim_end_matches('"').to_string()
+            };
+
+            let notice =
+                crate::core::i18n::render_for_test(&value("xhttp_h3_notice"), &[("0", "443")]);
+            assert!(notice.contains("443"), "{loc} notice lost port: {notice}");
+            assert!(notice.contains("UDP"), "{loc} notice lost UDP: {notice}");
+            assert!(
+                notice.contains("DNS only"),
+                "{loc} notice lost grey-cloud warning: {notice}"
+            );
+            assert!(
+                notice.contains(fallback),
+                "{loc} notice lost fallback wording: {notice}"
+            );
+            assert!(
+                !notice.contains("%{"),
+                "{loc} notice kept a placeholder: {notice}"
+            );
+
+            let done = crate::core::i18n::render_for_test(
+                &value("xhttp_h3_done"),
+                &[("0", "3"), ("1", "example.com")],
+            );
+            assert!(
+                done.contains('3') && done.contains("example.com"),
+                "{loc} done lost count/domain: {done}"
+            );
+            assert!(done.contains("UDP"), "{loc} done lost UDP: {done}");
+            assert!(
+                done.contains("DNS only"),
+                "{loc} done lost grey-cloud warning: {done}"
+            );
+            assert!(
+                !done.contains("443"),
+                "{loc} done still claims a fixed UDP 443: {done}"
+            );
+            assert!(
+                !done.contains("%{"),
+                "{loc} done kept a placeholder: {done}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_batch_menu_has_h3_entry() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("42".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "m_batch_menu".into(),
+            callback_id: "cb_1".into(),
+            session_timeout_secs: 60,
+        };
+
+        handle_batch_menu(&event).await.unwrap();
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        assert!(
+            buttons.contains(&"u_xhttp_h3_init".to_string()),
+            "批量菜单缺少 H3 入口: {buttons:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_begin_starts_h3_domain_input_and_prompts() {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = AppState::new(
+            None,
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        );
+        let event = CallbackEvent {
+            adapter: adapter.clone(),
+            target: TargetId("42".into()),
+            user_id: "42".into(),
+            msg_id: MessageId("100".into()),
+            data: "u_xhttp_h3_begin".into(),
+            callback_id: "cb_1".into(),
+            session_timeout_secs: 60,
+        };
+
+        let res = handle_xhttp_h3_begin(&event, &state).await.unwrap();
+        assert_eq!(res, HandlerAction::Done);
+
+        let snapshot = state
+            .domain_input_snapshot("42")
+            .await
+            .expect("应启动域名输入");
+        assert_eq!(snapshot.source, DomainFlowSource::XhttpH3);
+        assert_eq!(snapshot.step, DomainInputStep::AwaitDomain);
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("domain.input_prompt").as_ref()),
+            "应发送域名输入提示"
+        );
+    }
+
+    #[test]
     fn one_click_domain_no_selects_reality_backend() {
         assert!(matches!(
             one_click_domain_no_mode("xhttp_domain_no:one_click"),
