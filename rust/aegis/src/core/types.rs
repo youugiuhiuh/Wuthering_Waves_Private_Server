@@ -60,6 +60,9 @@ pub enum DomainFlowSource {
     /// XHTTP TLS H3 (QUIC)：与 Standalone 共用同一条 ACME 证书流程，
     /// 只在 `DomainReady` 之后按来源选择 ALPN（H2/H3）。
     XhttpH3,
+    /// 一键部署选 H3：与 OneClick 共用同一条 ACME 流程，
+    /// 只在 `DomainReady` 之后以 H3 生成。
+    OneClickH3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

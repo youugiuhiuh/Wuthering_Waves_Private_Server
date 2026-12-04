@@ -519,10 +519,17 @@ async fn handle_sys_reboot(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
+/// Reality 兜底是否应优先占用 443。
+/// H3 的 TLS 批次只监听 UDP 443，TCP 443 仍空闲；H2 批次占 TCP 443，兜底必须让开。
+fn padding_prefers_443(alpn: XhttpAlpn) -> bool {
+    matches!(alpn, XhttpAlpn::H3)
+}
+
 pub async fn run_one_click(
     event: CallbackEvent,
     _state: (),
     mode: XhttpDeployMode,
+    alpn: XhttpAlpn,
 ) -> anyhow::Result<()> {
     let adapter = event.adapter.clone();
     let target = event.target.clone();
@@ -644,36 +651,41 @@ pub async fn run_one_click(
                     ),
                 );
                 match ConfigManager::batch_create_xhttp_tls_enhanced(
-                    domain,
-                    cert_paths,
-                    ip_version,
-                    XhttpAlpn::H2,
+                    domain, cert_paths, ip_version, alpn,
                 )
                 .await
                 {
                     Ok(result) => {
                         all_links.extend(result.links);
+                        let done_text = match alpn {
+                            XhttpAlpn::H3 => t!("xray.xhttp_h3_done",
+                                "0" => result.created_count.to_string(),
+                                "1" => domain.as_str())
+                            .into_owned(),
+                            XhttpAlpn::H2 => t!("ops.deploy_created_xhttp_tls",
+                                "0" => ip_version.label(),
+                                "1" => result.created_count.to_string(),
+                                "2" => result.config_file.as_deref().unwrap_or("?"))
+                            .into_owned(),
+                        };
                         let _ = adapter
                             .send_message(
                                 &target,
                                 MessageContent {
-                                    text: t!("ops.deploy_created_xhttp_tls",
-                                            "0" => ip_version.label(),
-                                            "1" => result.created_count.to_string(),
-                                            "2" => result.config_file.as_deref().unwrap_or("?"))
-                                    .into_owned(),
+                                    text: done_text,
                                     markup: None,
                                 },
                             )
                             .await;
 
                         // Pad with Reality XHTTP to reach 20 total.
-                        // prefer_443=false: 443 is already taken by the TLS batch above.
+                        // H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，兜底优先用它；
+                        // H2 的 TLS 批次已占 TCP 443，兜底让开。
                         let reality_count = 20_usize.saturating_sub(result.created_count);
                         match ConfigManager::batch_create_xhttp_reality_enhanced(
                             reality_count,
                             ip_version,
-                            false,
+                            padding_prefers_443(alpn),
                         )
                         .await
                         {
@@ -855,6 +867,16 @@ mod tests {
     use crate::core::security::acme::{CertPaths, XhttpDeployMode};
     use std::path::PathBuf;
 
+    /// H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，Reality 兜底应优先用它；
+    /// H2 的 TLS 批次占 TCP 443，Reality 兜底必须让开。
+    #[test]
+    fn padding_prefers_443_only_for_h3() {
+        use crate::core::xray::config::XhttpAlpn;
+
+        assert!(!super::padding_prefers_443(XhttpAlpn::H2));
+        assert!(super::padding_prefers_443(XhttpAlpn::H3));
+    }
+
     fn tls_mode(domain: &str) -> XhttpDeployMode {
         XhttpDeployMode::Tls {
             domain: domain.to_string(),
@@ -955,6 +977,50 @@ mod tests {
                 Some((nums.next()??, nums.next()??))
             })
             .collect()
+    }
+
+    /// 回归：TLS 分支必须把 `alpn` 传给批量生成，而不是写死 H2/H3。
+    #[test]
+    fn one_click_tls_branch_passes_alpn_to_batch() {
+        let (_, after_mode) = one_click_mode_split();
+        let call_at = after_mode
+            .find("batch_create_xhttp_tls_enhanced(")
+            .expect("TLS 分支应调用 batch_create_xhttp_tls_enhanced");
+        let call = &after_mode[call_at..];
+        let args = &call[..call.find(".await").expect("调用应结尾为 .await")];
+
+        assert!(
+            args.contains("alpn"),
+            "TLS 批量生成必须接收 alpn，而不是写死 H2/H3"
+        );
+        assert!(
+            !args.contains("XhttpAlpn::"),
+            "TLS 调用点不得硬编码 ALPN 变体"
+        );
+    }
+
+    /// 回归：H3 成功文案用 `xray.xhttp_h3_done`，H2 仍用
+    /// `ops.deploy_created_xhttp_tls`；两个文案必须在各自的 ALPN 分支里。
+    #[test]
+    fn one_click_success_copy_matches_alpn() {
+        let (_, after_mode) = one_click_mode_split();
+        let h3_at = after_mode.find("XhttpAlpn::H3").expect("应有 H3 分支");
+        let h2_at = after_mode.find("XhttpAlpn::H2").expect("应有 H2 分支");
+        let h3_done_at = after_mode
+            .find("xray.xhttp_h3_done")
+            .expect("H3 成功文案应存在");
+        let h2_done_at = after_mode
+            .find("ops.deploy_created_xhttp_tls")
+            .expect("H2 成功文案应存在");
+
+        assert!(
+            h3_at < h3_done_at && h3_done_at < h2_at,
+            "xray.xhttp_h3_done 必须落在 XhttpAlpn::H3 分支内"
+        );
+        assert!(
+            h2_at < h2_done_at,
+            "ops.deploy_created_xhttp_tls 必须落在 XhttpAlpn::H2 分支内"
+        );
     }
 
     /// 回归：一键部署不得再创建 Xray Hysteria2 配置。

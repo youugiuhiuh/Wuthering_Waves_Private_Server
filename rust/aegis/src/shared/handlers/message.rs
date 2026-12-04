@@ -111,6 +111,7 @@ pub async fn handle_message(
             }
             DomainFlowSource::Standalone
             | DomainFlowSource::OneClick
+            | DomainFlowSource::OneClickH3
             | DomainFlowSource::XhttpH3 => {}
         }
 
@@ -2634,7 +2635,11 @@ mod tests {
     /// 否则 ACME 域名输入会被当成「放行域名」处理（或反之，放行输入触发证书签发）。
     #[test]
     fn acme_sources_never_enter_custom_allowlist() {
-        for source in [DomainFlowSource::Standalone, DomainFlowSource::OneClick] {
+        for source in [
+            DomainFlowSource::Standalone,
+            DomainFlowSource::OneClick,
+            DomainFlowSource::OneClickH3,
+        ] {
             assert_eq!(
                 custom_allowlist_decision(&source, "decodo.cn"),
                 None,
@@ -2737,7 +2742,11 @@ mod tests {
             custom_allowlist_decision(&DomainFlowSource::CustomAllowlistCheck, "https://x/y"),
             Some(Err(CustomDomainError::HasSchemeOrPath))
         );
-        for source in [DomainFlowSource::Standalone, DomainFlowSource::OneClick] {
+        for source in [
+            DomainFlowSource::Standalone,
+            DomainFlowSource::OneClick,
+            DomainFlowSource::OneClickH3,
+        ] {
             assert_eq!(
                 custom_allowlist_decision(&source, "decodo.cn"),
                 None,

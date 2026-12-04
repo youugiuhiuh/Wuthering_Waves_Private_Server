@@ -81,7 +81,8 @@ pub async fn run_standalone_xhttp_tls(
 
     match res {
         Ok(result) => {
-            let mut message_ids: Vec<String> = Vec::with_capacity(result.links.len());
+            // 只有敏感链接会被 60 秒后删除；结果报告保留给用户回看。
+            let mut sensitive_message_ids: Vec<String> = Vec::with_capacity(1);
 
             let mut combined_links = String::new();
             for link in &result.links {
@@ -99,7 +100,7 @@ pub async fn run_standalone_xhttp_tls(
                     )
                     .await
                 {
-                    Ok(msg) => message_ids.push(msg.0),
+                    Ok(msg) => sensitive_message_ids.push(msg.0),
                     Err(e) => log::warn!("批量配置链接发送失败（敏感内容改投落点可能失效）: {e}"),
                 }
             }
@@ -143,7 +144,7 @@ pub async fn run_standalone_xhttp_tls(
                 )
                 .await
             {
-                Ok(msg) => message_ids.push(msg.0),
+                Ok(_) => {}
                 Err(e) => log::warn!("批量结果消息发送失败: {e}"),
             }
 
@@ -151,7 +152,7 @@ pub async fn run_standalone_xhttp_tls(
             let target_clone = target.clone();
             tokio::spawn(async move {
                 sleep(Duration::from_secs(60)).await;
-                for id_str in message_ids {
+                for id_str in sensitive_message_ids {
                     let mid = MessageId(id_str);
                     if let Err(e) = adapter_clone.delete_message(&target_clone, &mid).await {
                         log::warn!("删除消息失败: {}", e);
@@ -475,6 +476,7 @@ pub async fn show_domain_choice(event: &CallbackEvent, source: DomainFlowSource)
         // XDNS 走自己的对话框（域名 → 解析器），不经过「是否申请证书」这个选择。
         DomainFlowSource::Xdns => "xdns",
         DomainFlowSource::XhttpH3 => "xhttp_h3",
+        DomainFlowSource::OneClickH3 => "one_click_h3",
     };
     let buttons = vec![
         vec![InlineButton {
@@ -507,6 +509,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
     match source {
         "standalone" => Some(DomainFlowSource::Standalone),
         "one_click" => Some(DomainFlowSource::OneClick),
+        "one_click_h3" => Some(DomainFlowSource::OneClickH3),
         "xhttp_h3" => Some(DomainFlowSource::XhttpH3),
         _ => None,
     }
@@ -514,7 +517,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
 
 fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
-        DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        DomainFlowSource::XhttpH3 | DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
         _ => XhttpAlpn::H2,
     }
 }
@@ -748,10 +751,6 @@ async fn handle_batch_menu(event: &CallbackEvent) -> HandlerResult {
                 data: "u_xhttp_batch_init".into(),
             },
         ],
-        vec![InlineButton {
-            text: t!("xray.batch_xhttp_h3").into(),
-            data: "u_xhttp_h3_init".into(),
-        }],
         vec![
             InlineButton {
                 text: t!("xray.batch_kcp").into(),
@@ -1926,15 +1925,97 @@ async fn handle_xhttp_batch_init(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-async fn handle_xhttp_h3_init(event: &CallbackEvent) -> HandlerResult {
+/// 域名流程在回调里的短标识。
+fn tls_alpn_flow(source: DomainFlowSource) -> Option<&'static str> {
+    match source {
+        DomainFlowSource::Standalone => Some("standalone"),
+        DomainFlowSource::OneClick => Some("one_click"),
+        _ => None,
+    }
+}
+
+fn domain_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
+    match flow {
+        "standalone" => Some(DomainFlowSource::Standalone),
+        "one_click" => Some(DomainFlowSource::OneClick),
+        _ => None,
+    }
+}
+
+fn h3_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
+    match flow {
+        "standalone" => Some(DomainFlowSource::XhttpH3),
+        "one_click" => Some(DomainFlowSource::OneClickH3),
+        _ => None,
+    }
+}
+
+/// `u_xhttp_tls_alpn:<flow>:<h2|h3|back>`
+fn parse_tls_alpn_choice(data: &str) -> Option<(&str, &str)> {
+    data.strip_prefix("u_xhttp_tls_alpn:")?.split_once(':')
+}
+
+async fn show_tls_alpn_choice(event: &CallbackEvent, flow: &str) -> HandlerResult {
+    let rows = vec![
+        vec![
+            InlineButton {
+                text: t!("xray.xhttp_tls_alpn_h2").into(),
+                data: format!("u_xhttp_tls_alpn:{flow}:h2"),
+            },
+            InlineButton {
+                text: t!("xray.xhttp_tls_alpn_h3").into(),
+                data: format!("u_xhttp_tls_alpn:{flow}:h3"),
+            },
+        ],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:back"),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xhttp_tls_alpn_title").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn start_domain_flow(
+    event: &CallbackEvent,
+    state: &AppState,
+    source: DomainFlowSource,
+) -> HandlerResult {
+    state
+        .start_domain_input(event.target.0.clone(), source, std::time::Instant::now())
+        .await;
+    event
+        .adapter
+        .send_message(
+            &event.target,
+            MessageContent {
+                text: t!("domain.input_prompt").into_owned(),
+                markup: None,
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn show_h3_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
     let rows = vec![
         vec![InlineButton {
             text: t!("xray.xhttp_h3_continue").into(),
-            data: "u_xhttp_h3_begin".into(),
+            data: format!("u_xhttp_h3_begin:{flow}"),
         }],
         vec![InlineButton {
             text: t!("menu.back").into(),
-            data: "m_batch_menu".into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:menu"),
         }],
     ];
     event
@@ -1951,25 +2032,36 @@ async fn handle_xhttp_h3_init(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-async fn handle_xhttp_h3_begin(event: &CallbackEvent, state: &AppState) -> HandlerResult {
-    state
-        .start_domain_input(
-            event.target.0.clone(),
-            DomainFlowSource::XhttpH3,
-            std::time::Instant::now(),
-        )
-        .await;
-    event
-        .adapter
-        .send_message(
-            &event.target,
-            MessageContent {
-                text: t!("domain.input_prompt").into_owned(),
-                markup: None,
-            },
-        )
-        .await?;
-    Ok(HandlerAction::Done)
+async fn handle_tls_alpn_choice(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let Some((flow, choice)) = parse_tls_alpn_choice(data) else {
+        return Ok(HandlerAction::Done);
+    };
+    let Some(source) = domain_source_for_flow(flow) else {
+        return Ok(HandlerAction::Done);
+    };
+    match choice {
+        "h2" => start_domain_flow(event, state, source).await,
+        "h3" => show_h3_notice(event, flow).await,
+        "menu" => show_tls_alpn_choice(event, flow).await,
+        "back" => show_domain_choice(event, source).await,
+        _ => Ok(HandlerAction::Done),
+    }
+}
+
+async fn handle_xhttp_h3_begin(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let flow = data.strip_prefix("u_xhttp_h3_begin:").unwrap_or("");
+    let Some(source) = h3_source_for_flow(flow) else {
+        return Ok(HandlerAction::Done);
+    };
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_batch_ip_init(event: &CallbackEvent) -> HandlerResult {
@@ -3891,8 +3983,8 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_batch_ip_init:") => handle_batch_ip_init(event).await,
         d if d.starts_with("u_batch_exec:") => handle_batch_exec(event).await,
         "u_xhttp_batch_init" => handle_xhttp_batch_init(event).await,
-        "u_xhttp_h3_init" => handle_xhttp_h3_init(event).await,
-        "u_xhttp_h3_begin" => handle_xhttp_h3_begin(event, state).await,
+        d if d.starts_with("u_xhttp_tls_alpn:") => handle_tls_alpn_choice(event, state, d).await,
+        d if d.starts_with("u_xhttp_h3_begin:") => handle_xhttp_h3_begin(event, state, d).await,
         d if d.starts_with("u_xhttp_batch_ip_init:") => handle_xhttp_batch_ip_init(event).await,
         d if d.starts_with("u_xhttp_batch_exec:") => handle_xhttp_batch_exec(event).await,
         "u_hy2_batch_init" => handle_hy2_batch_init(event).await,
@@ -3936,25 +4028,14 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
 }
 
 async fn handle_domain_yes(event: &CallbackEvent, state: &AppState, data: &str) -> HandlerResult {
-    let source = parse_domain_source(data);
-    if source.is_none() {
+    let Some(source) = parse_domain_source(data) else {
         return Ok(HandlerAction::Done);
+    };
+    // 有域名 → 先选 H2 / H3，再进入域名输入。
+    if let Some(flow) = tls_alpn_flow(source) {
+        return show_tls_alpn_choice(event, flow).await;
     }
-    let source = source.unwrap();
-    state
-        .start_domain_input(event.target.0.clone(), source, std::time::Instant::now())
-        .await;
-    event
-        .adapter
-        .send_message(
-            &event.target,
-            MessageContent {
-                text: t!("domain.input_prompt").into_owned(),
-                markup: None,
-            },
-        )
-        .await?;
-    Ok(HandlerAction::Done)
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_domain_no(event: &CallbackEvent, data: &str) -> HandlerResult {
@@ -3977,7 +4058,9 @@ async fn handle_domain_no(event: &CallbackEvent, data: &str) -> HandlerResult {
             session_timeout_secs: event.session_timeout_secs,
         };
         tokio::spawn(async move {
-            if let Err(e) = crate::shared::handlers::ops::run_one_click(event, (), mode).await {
+            if let Err(e) =
+                crate::shared::handlers::ops::run_one_click(event, (), mode, XhttpAlpn::H2).await
+            {
                 log::error!("run_one_click Reality failed: {}", e);
             }
         });
@@ -4230,6 +4313,7 @@ mod tests {
     #[test]
     fn xhttp_h3_source_selects_h3_alpn() {
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
+        assert_eq!(alpn_for_source(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
         for source in [
             DomainFlowSource::Standalone,
             DomainFlowSource::OneClick,
@@ -4241,54 +4325,194 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn xhttp_h3_init_shows_notice_and_buttons() {
-        let adapter = Arc::new(XdriveMockAdapter::default());
-        let event = CallbackEvent {
+    fn alpn_event(adapter: &Arc<XdriveMockAdapter>, data: &str) -> CallbackEvent {
+        CallbackEvent {
             adapter: adapter.clone(),
             target: TargetId("42".into()),
             user_id: "42".into(),
             msg_id: MessageId("100".into()),
-            data: "u_xhttp_h3_init".into(),
+            data: data.into(),
             callback_id: "cb_1".into(),
             session_timeout_secs: 60,
-        };
+        }
+    }
 
-        let res = handle_xhttp_h3_init(&event).await.unwrap();
-        assert_eq!(res, HandlerAction::Done);
+    fn alpn_state(adapter: &Arc<XdriveMockAdapter>) -> AppState {
+        AppState::new(
+            None,
+            None,
+            None,
+            Arc::new(NoopDestruct),
+            None,
+            60,
+            adapter.clone(),
+        )
+    }
 
-        let sent = adapter.sent.lock().unwrap().clone();
-        let text = sent.last().expect("应编辑消息显示前置说明");
-        assert!(text.contains("XHTTP TLS H3"), "前置说明标题缺失: {text}");
-        assert!(text.contains("UDP 443"), "前置说明应含 UDP 443: {text}");
-        assert_ne!(
-            text.as_str(),
-            "xray.xhttp_h3_notice",
-            "i18n key 未渲染，泄漏原始 key"
-        );
+    async fn run_alpn(data: &str) -> (Arc<XdriveMockAdapter>, AppState) {
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+        handle_tls_alpn_choice(&alpn_event(&adapter, data), &state, data)
+            .await
+            .unwrap();
+        (adapter, state)
+    }
 
-        let buttons = adapter.button_data.lock().unwrap().clone();
-        assert_eq!(buttons, vec!["u_xhttp_h3_begin", "m_batch_menu"]);
+    #[tokio::test]
+    async fn domain_yes_shows_xhttp_tls_alpn_choice_for_both_flows() {
+        for flow in ["standalone", "one_click"] {
+            let data = format!("xhttp_domain_yes:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+
+            handle_domain_yes(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
+
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+                "{flow} 应显示 ALPN 选择标题"
+            );
+            let buttons = adapter.button_data.lock().unwrap().clone();
+            for action in ["h2", "h3", "back"] {
+                let want = format!("u_xhttp_tls_alpn:{flow}:{action}");
+                assert!(buttons.contains(&want), "{flow} 缺少 {want}: {buttons:?}");
+            }
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 不应直接进入域名输入"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_alpn_h2_starts_source_and_prompts() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::Standalone),
+            ("one_click", DomainFlowSource::OneClick),
+        ] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h2")).await;
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("H2 应启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h3_alpn_h3_shows_notice_with_flow_context() {
+        for flow in ["standalone", "one_click"] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h3")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            let text = sent.last().expect("应显示 H3 前置说明");
+            assert!(
+                text.contains("XHTTP TLS H3") && text.contains("UDP 443"),
+                "{flow}: {text}"
+            );
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 说明页不应进入域名输入"
+            );
+            assert_eq!(
+                adapter.button_data.lock().unwrap().clone(),
+                vec![
+                    format!("u_xhttp_h3_begin:{flow}"),
+                    format!("u_xhttp_tls_alpn:{flow}:menu"),
+                ],
+                "{flow}"
+            );
+        }
+    }
+
+    /// H3 说明页的返回回 H2/H3 选择；选择页自身的返回回「有域名」。
+    /// 两个流程（standalone / one_click）双向都要对。
+    #[tokio::test]
+    async fn xhttp_h3_alpn_back_navigation_targets() {
+        let title = t!("xray.xhttp_tls_alpn_title").into_owned();
+        let domain_prompt = t!("domain.prompt").into_owned();
+        let cases = [
+            (
+                "one_click:menu",
+                title.as_str(),
+                "u_xhttp_tls_alpn:one_click:h3",
+            ),
+            (
+                "standalone:menu",
+                title.as_str(),
+                "u_xhttp_tls_alpn:standalone:h3",
+            ),
+            (
+                "one_click:back",
+                domain_prompt.as_str(),
+                "xhttp_domain_yes:one_click",
+            ),
+            (
+                "standalone:back",
+                domain_prompt.as_str(),
+                "xhttp_domain_yes:standalone",
+            ),
+        ];
+        for (action, expected_text, expected_button) in cases {
+            let (adapter, _) = run_alpn(&format!("u_xhttp_tls_alpn:{action}")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(expected_text),
+                "{action}: 返回目标错误"
+            );
+            assert!(
+                adapter
+                    .button_data
+                    .lock()
+                    .unwrap()
+                    .contains(&expected_button.to_string()),
+                "{action}: 缺少按钮 {expected_button}"
+            );
+        }
     }
 
     #[test]
-    fn xhttp_h3_i18n_keys_exist_in_all_locales() {
+    fn xhttp_h3_i18n_keys_exist_and_render_in_all_locales() {
         let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
-        let keys = [
-            "batch_xhttp_h3",
-            "xhttp_h3_notice",
-            "xhttp_h3_continue",
-            "xhttp_h3_done",
-        ];
         for loc in ["en", "zh", "ja"] {
             let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
                 .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
-            for key in keys {
-                assert!(
-                    text.contains(&format!("\n  {key}:")),
-                    "{loc}.yml 缺少 xray.{key}"
-                );
+            let value = |key: &str| -> String {
+                let prefix = format!("  {key}: \"");
+                let line = text
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("{loc}.yml 缺少 xray.{key}"));
+                line[prefix.len()..].trim_end_matches('"').to_string()
+            };
+
+            let title = value("xhttp_tls_alpn_title");
+            assert!(
+                title.contains("TLS") && !title.contains("%{"),
+                "{loc} title: {title}"
+            );
+            assert_eq!(value("xhttp_tls_alpn_h2"), "H2 (TCP)", "{loc}");
+            assert_eq!(value("xhttp_tls_alpn_h3"), "H3 (QUIC)", "{loc}");
+            for key in ["xhttp_h3_notice", "xhttp_h3_continue", "xhttp_h3_done"] {
+                assert!(!value(key).is_empty(), "{loc}.yml xray.{key} 为空");
             }
+            assert!(
+                !text.contains("\n  batch_xhttp_h3:"),
+                "{loc}.yml 仍含独立 H3 菜单文案"
+            );
         }
     }
 
@@ -4354,64 +4578,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xhttp_h3_batch_menu_has_h3_entry() {
+    async fn xhttp_h3_batch_menu_has_no_standalone_entry() {
         let adapter = Arc::new(XdriveMockAdapter::default());
-        let event = CallbackEvent {
-            adapter: adapter.clone(),
-            target: TargetId("42".into()),
-            user_id: "42".into(),
-            msg_id: MessageId("100".into()),
-            data: "m_batch_menu".into(),
-            callback_id: "cb_1".into(),
-            session_timeout_secs: 60,
-        };
-
-        handle_batch_menu(&event).await.unwrap();
+        handle_batch_menu(&alpn_event(&adapter, "m_batch_menu"))
+            .await
+            .unwrap();
         let buttons = adapter.button_data.lock().unwrap().clone();
         assert!(
-            buttons.contains(&"u_xhttp_h3_init".to_string()),
-            "批量菜单缺少 H3 入口: {buttons:?}"
+            !buttons.contains(&"u_xhttp_h3_init".to_string()),
+            "批量菜单不应再有独立 H3 入口: {buttons:?}"
         );
     }
 
     #[tokio::test]
-    async fn xhttp_h3_begin_starts_h3_domain_input_and_prompts() {
-        let adapter = Arc::new(XdriveMockAdapter::default());
-        let state = AppState::new(
-            None,
-            None,
-            None,
-            Arc::new(NoopDestruct),
-            None,
-            60,
-            adapter.clone(),
-        );
-        let event = CallbackEvent {
-            adapter: adapter.clone(),
-            target: TargetId("42".into()),
-            user_id: "42".into(),
-            msg_id: MessageId("100".into()),
-            data: "u_xhttp_h3_begin".into(),
-            callback_id: "cb_1".into(),
-            session_timeout_secs: 60,
-        };
+    async fn xhttp_h3_begin_starts_flow_source_and_prompts() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::XhttpH3),
+            ("one_click", DomainFlowSource::OneClickH3),
+        ] {
+            let data = format!("u_xhttp_h3_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
 
-        let res = handle_xhttp_h3_begin(&event, &state).await.unwrap();
-        assert_eq!(res, HandlerAction::Done);
+            handle_xhttp_h3_begin(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
 
-        let snapshot = state
-            .domain_input_snapshot("42")
-            .await
-            .expect("应启动域名输入");
-        assert_eq!(snapshot.source, DomainFlowSource::XhttpH3);
-        assert_eq!(snapshot.step, DomainInputStep::AwaitDomain);
-
-        let sent = adapter.sent.lock().unwrap().clone();
-        assert_eq!(
-            sent.last().map(String::as_str),
-            Some(t!("domain.input_prompt").as_ref()),
-            "应发送域名输入提示"
-        );
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("应启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
     }
 
     #[test]
