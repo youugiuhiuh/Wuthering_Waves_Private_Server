@@ -3,7 +3,7 @@
 Source spec: `rust/aegis/docs/design/2026-12-04-xhttp-tls-h3-spec.md`
 Plan: `tasks/xhttp-tls-h3/plan.md`
 Branch: `feat/xhttp-tls-h3`
-Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
+Baseline: `c33fb05` → 1471 passed, 1 skipped（`cargo nextest run --cargo-profile fast-test`）
 
 > 并发边界：
 > - 组 A 可并行：T1（`config.rs`）｜ T2（`firewall.rs` + `maintenance.rs`）
@@ -33,9 +33,9 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Checkpoint A
 
-- [ ] T1、T2 聚焦测试全绿
-- [ ] H3 JSON 人工比对 spec §6.1
-- [ ] 人工 review 后进入 Core
+- [x] T1、T2 聚焦测试全绿
+- [x] H3 JSON 人工比对 spec §6.1（最终审查另用 `xray -test` 验证 Configuration OK）
+- [x] 人工 review 后进入 Core
 
 ## Phase 2 — Core（组 B，串行写 xray.rs）
 
@@ -53,9 +53,9 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Checkpoint B
 
-- [ ] T3、T4 聚焦测试全绿
-- [ ] `cargo check --lib` 通过
-- [ ] 人工确认 source=H3 时生成分支正确
+- [x] T3、T4 聚焦测试全绿
+- [x] `cargo check --lib` 通过
+- [x] 人工确认 source=H3 时生成分支正确（`alpn_for_source` 测试 + 最终审查）
 
 ## Phase 3 — UI & Copy
 
@@ -67,9 +67,9 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Checkpoint C
 
-- [ ] 三语 key 一致，无原始 key 泄漏
-- [ ] H2 回归全绿
-- [ ] H3 配置无 H2 字段污染
+- [x] 三语 key 一致，无原始 key 泄漏
+- [x] H2 回归全绿
+- [x] H3 配置无 H2 字段污染
 
 ## Phase 4 — Verify
 
@@ -80,7 +80,7 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
   - `cargo test --doc`
   - 手工端到端（灰云域名 + UDP 443 + 客户端导入）
 
-## 手工端到端（合并前）
+## 手工端到端（合并前，需真实 VPS；本 worktree 未执行）
 
 - [ ] 域名灰云 A/AAAA → 本机，证书已签发
 - [ ] `ss -lunp | grep 443` 可见 wwps-core
