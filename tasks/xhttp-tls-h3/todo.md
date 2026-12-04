@@ -13,19 +13,19 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Phase 0 — 基线
 
-- [ ] B0 基线测试干净（记录通过数/失败数）
+- [x] B0 基线测试干净：`c33fb05` → 1471 passed, 1 skipped
   - Verify：`cargo nextest run --cargo-profile fast-test`
   - 失败则停，先查基线，不带病开工
 
 ## Phase 1 — Foundation（组 A）
 
-- [ ] T1 config 构建器支持 H3
+- [x] T1 config 构建器支持 H3 — `4c46f89` + `0043eda`，review Approved
   - Acceptance：`XhttpAlpn`；H3 inbound `alpn=["h3"]`、`minVersion=1.3`、`mode=stream-one`、`maxIncomingStreams=4096`；H3 link `alpn=h3&mode=stream-one`；H2 回归通过
   - Verify：`cargo nextest run -E 'test(tls_xhttp)' --cargo-profile fast-test`
   - Files：`src/core/xray/config.rs`
   - Deps：— ｜ Size：M
 
-- [ ] T2 防火墙与 UDP 端口探测
+- [x] T2 防火墙与 UDP 端口探测 — `950b0d0`，review Approved
   - Acceptance：`add_udp_port` 两后端均 UDP；`is_udp_port_available` 只认 UDP；`is_port_available` 不变
   - Verify：`cargo nextest run -E 'test(udp_port) | test(port_available)' --cargo-profile fast-test`
   - Files：`src/core/security/firewall.rs`、`src/core/system/maintenance.rs`
