@@ -41,7 +41,7 @@ Baseline: `a5a8271`（待 nextest 结果填入）
 
 ## Phase 3 — Verify
 
-- [ ] Task 3 全量质量门
+- [x] Task 3 全量质量门 — fmt/clippy(-A deprecated)/nextest 1492/doc 全过（严格 clippy 仅基线 rustls deprecation）
   - `cargo fmt --check`
   - `cargo clippy --lib --all-features -- -D warnings`
   - `cargo nextest run --cargo-profile fast-test`
