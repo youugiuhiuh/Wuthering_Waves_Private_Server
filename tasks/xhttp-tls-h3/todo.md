@@ -39,7 +39,7 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Phase 2 — Core（组 B，串行写 xray.rs）
 
-- [ ] T3 生成路径按 alpn 分派
+- [x] T3 生成路径按 alpn 分派 — `739c9c5`，review Approved
   - Acceptance：`batch_create_xhttp_tls_enhanced(..., alpn)`；H3 UDP 检查/回退/`allow_udp_port`；H2 行为不变
   - Verify：`cargo nextest run -E 'test(xhttp)' --cargo-profile fast-test`
   - Files：`src/core/xray/xhttp.rs`、`src/shared/handlers/ops.rs`、`src/shared/handlers/xray.rs`
