@@ -27,7 +27,7 @@ Baseline: `a5a8271`（待 nextest 结果填入）
 
 ## Phase 2 — UI & Copy
 
-- [ ] Task 2 H2/H3 选择、文案、报告保留
+- [x] Task 2 H2/H3 选择、文案、报告保留 — `58a628d`..`2baa24c`，review Approved
   - Acceptance：移除独立 H3 菜单；两条有域名流程先选 H2/H3；H3 notice；报告保留；三语
   - Verify：`cargo nextest run -E 'test(xhttp_h3) | test(domain_yes) | test(i18n)' --cargo-profile fast-test`
   - Files：`xray.rs`、`i18n/{zh,en,ja}.yml`
