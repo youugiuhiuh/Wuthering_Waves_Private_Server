@@ -93,13 +93,13 @@ aegis 目前只生成 XHTTP TLS H2：
 | en | `⚡ XHTTP TLS H3 (QUIC)` |
 | ja | `⚡ XHTTP TLS H3 (QUIC)` |
 
-`xray.xhttp_h3_notice`（`%{0}` = 端口，当前固定 443）：
+`xray.xhttp_h3_notice`（`%{0}` = 默认端口 443；443 被占用时生成器会回退到高位 UDP 端口，文案必须提示以链接为准）：
 
 | 语言 | 文案 |
 |---|---|
-| zh | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\n生成前请确认：\n• 域名必须是<b>灰云 / DNS only</b>，直接解析到本机；橙云下 Cloudflare 不支持 HTTP/3 回源，H3 节点会不可用。\n• 服务端监听 <b>UDP %{0}</b>，请确保防火墙/安全组已放行 UDP。\n• 客户端需支持 XHTTP over H3（新版 Xray-core、v2rayN/X 等）。` |
-| en | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\nBefore generating:\n• The domain must be <b>DNS only (grey cloud)</b> and resolve directly to this server. Behind the orange cloud Cloudflare does not support HTTP/3 to origin, so the H3 node will not work.\n• The server listens on <b>UDP %{0}</b>. Make sure your firewall/security group allows UDP.\n• The client must support XHTTP over H3 (recent Xray-core, v2rayN/X, etc.).` |
-| ja | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\n生成前に確認してください：\n• ドメインは<b>グレー雲 / DNS only</b>で、このサーバーへ直接解決される必要があります。オレンジクラウドでは Cloudflare が HTTP/3 のオリジン接続をサポートしないため、H3 ノードは動作しません。\n• サーバーは <b>UDP %{0}</b> で待ち受けます。ファイアウォール/セキュリティグループで UDP を許可してください。\n• クライアントは XHTTP over H3 に対応している必要があります（新しい Xray-core、v2rayN/X など）。` |
+| zh | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\n生成前请确认：\n• 域名必须是<b>灰云 / DNS only</b>，直接解析到本机；橙云下 Cloudflare 不支持 HTTP/3 回源，H3 节点会不可用。\n• 服务端优先监听 <b>UDP %{0}</b>；若被占用会自动回退到高位 UDP 端口，实际端口以生成的链接为准。请确保防火墙/安全组放行对应 UDP。\n• 客户端需支持 XHTTP over H3（新版 Xray-core、v2rayN/X 等）。` |
+| en | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\nBefore generating:\n• The domain must be <b>DNS only (grey cloud)</b> and resolve directly to this server. Behind the orange cloud Cloudflare does not support HTTP/3 to origin, so the H3 node will not work.\n• The server prefers <b>UDP %{0}</b>; if it is occupied it falls back to a high UDP port. Open the UDP port shown in the generated link.\n• The client must support XHTTP over H3 (recent Xray-core, v2rayN/X, etc.).` |
+| ja | `⚡ <b>XHTTP TLS H3 (QUIC)</b>\n\n生成前に確認してください：\n• ドメインは<b>グレー雲 / DNS only</b>で、このサーバーへ直接解決される必要があります。オレンジクラウドでは Cloudflare が HTTP/3 のオリジン接続をサポートしないため、H3 ノードは動作しません。\n• サーバーは <b>UDP %{0}</b> を優先します。使用中の場合は高位の UDP ポートへ自動的にフォールバックします。生成されたリンクに記載の UDP ポートを許可してください。\n• クライアントは XHTTP over H3 に対応している必要があります（新しい Xray-core、v2rayN/X など）。` |
 
 `xray.xhttp_h3_continue`：`继续配置` / `Continue` / `設定を続ける`
 返回按钮复用 `menu.back`。
@@ -110,9 +110,9 @@ aegis 目前只生成 XHTTP TLS H2：
 
 | 语言 | 文案 |
 |---|---|
-| zh | `✅ XHTTP TLS H3 批量生成完成！\n\n📊 生成数量: %{0}\n🌐 域名: %{1}\n\n⚠️ 请确认域名已设为灰云（DNS only）并放行 UDP 443；橙云下 H3 不可用。` |
-| en | `✅ XHTTP TLS H3 batch creation done!\n\n📊 Count: %{0}\n🌐 Domain: %{1}\n\n⚠️ Make sure the domain is DNS only (grey cloud) and UDP 443 is allowed; H3 does not work behind the orange cloud.` |
-| ja | `✅ XHTTP TLS H3 一括生成が完了しました！\n\n📊 件数: %{0}\n🌐 ドメイン: %{1}\n\n⚠️ ドメインがグレー雲（DNS only）で、UDP 443 が許可されていることを確認してください。オレンジクラウドでは H3 は使用できません。` |
+| zh | `✅ XHTTP TLS H3 批量生成完成！\n\n📊 生成数量: %{0}\n🌐 域名: %{1}\n\n⚠️ 请确认域名已设为灰云（DNS only），并放行链接中的 UDP 端口；橙云下 H3 不可用。` |
+| en | `✅ XHTTP TLS H3 batch creation done!\n\n📊 Count: %{0}\n🌐 Domain: %{1}\n\n⚠️ Make sure the domain is DNS only (grey cloud) and the UDP port in the link is allowed; H3 does not work behind the orange cloud.` |
+| ja | `✅ XHTTP TLS H3 一括生成が完了しました！\n\n📊 件数: %{0}\n🌐 ドメイン: %{1}\n\n⚠️ ドメインがグレー雲（DNS only）で、リンク内の UDP ポートが許可されていることを確認してください。オレンジクラウドでは H3 は使用できません。` |
 
 进度、失败、配置路径复用现有 key：
 

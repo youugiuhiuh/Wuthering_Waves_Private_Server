@@ -59,7 +59,7 @@ Baseline: _待 `cargo nextest run --cargo-profile fast-test` 结果填入_
 
 ## Phase 3 — UI & Copy
 
-- [ ] T5 入口、前置说明、结果文案
+- [x] T5 入口、前置说明、结果文案 — `d7550b6` + `2fd552d`，review Approved
   - Acceptance：菜单按钮；§4.1 前置说明；继续进域名；§4.2 结果文案；三语键一致
   - Verify：`cargo nextest run -E 'test(xhttp_h3) | test(i18n)' --cargo-profile fast-test`
   - Files：`src/shared/handlers/xray.rs`、`src/resources/i18n/{zh,en,ja}.yml`
