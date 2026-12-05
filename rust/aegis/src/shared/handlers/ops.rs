@@ -519,17 +519,34 @@ async fn handle_sys_reboot(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
+/// 一键部署 TLS 分支要创建哪些 ALPN 节点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneClickTlsPlan {
+    H2,
+    H3,
+    Dual,
+}
+
+/// 双栈时先 H2 再 H3：两批各自按 TCP/UDP 探测 443。
+fn tls_alpns_for_plan(plan: OneClickTlsPlan) -> &'static [XhttpAlpn] {
+    match plan {
+        OneClickTlsPlan::H2 => &[XhttpAlpn::H2],
+        OneClickTlsPlan::H3 => &[XhttpAlpn::H3],
+        OneClickTlsPlan::Dual => &[XhttpAlpn::H2, XhttpAlpn::H3],
+    }
+}
+
 /// Reality 兜底是否应优先占用 443。
-/// H3 的 TLS 批次只监听 UDP 443，TCP 443 仍空闲；H2 批次占 TCP 443，兜底必须让开。
-fn padding_prefers_443(alpn: XhttpAlpn) -> bool {
-    matches!(alpn, XhttpAlpn::H3)
+/// 只有 H3-only 会留下空闲的 TCP 443；H2 与双栈都已占用，兜底必须让开。
+fn padding_prefers_443(plan: OneClickTlsPlan) -> bool {
+    matches!(plan, OneClickTlsPlan::H3)
 }
 
 pub async fn run_one_click(
     event: CallbackEvent,
     _state: (),
     mode: XhttpDeployMode,
-    alpn: XhttpAlpn,
+    plan: OneClickTlsPlan,
 ) -> anyhow::Result<()> {
     let adapter = event.adapter.clone();
     let target = event.target.clone();
@@ -640,90 +657,94 @@ pub async fn run_one_click(
                 }
             }
             XhttpDeployMode::Tls { domain, cert_paths } => {
-                send_progress(
-                    &tx,
-                    4,
-                    7,
-                    format!(
-                        "{} ({})",
-                        t!("ops.deploy_step_xhttp_tls"),
-                        ip_version.label()
-                    ),
-                );
-                match ConfigManager::batch_create_xhttp_tls_enhanced(
-                    domain, cert_paths, ip_version, alpn,
-                )
-                .await
-                {
-                    Ok(result) => {
-                        all_links.extend(result.links);
-                        let done_text = match alpn {
-                            XhttpAlpn::H3 => t!("xray.xhttp_h3_done",
-                                "0" => result.created_count.to_string(),
-                                "1" => domain.as_str())
-                            .into_owned(),
-                            XhttpAlpn::H2 => t!("ops.deploy_created_xhttp_tls",
-                                "0" => ip_version.label(),
-                                "1" => result.created_count.to_string(),
-                                "2" => result.config_file.as_deref().unwrap_or("?"))
-                            .into_owned(),
-                        };
-                        let _ = adapter
-                            .send_message(
-                                &target,
-                                MessageContent {
-                                    text: done_text,
-                                    markup: None,
-                                },
-                            )
-                            .await;
+                let step_text = match plan {
+                    OneClickTlsPlan::Dual => t!("ops.deploy_step_xhttp_tls_dual").into_owned(),
+                    OneClickTlsPlan::H2 | OneClickTlsPlan::H3 => {
+                        t!("ops.deploy_step_xhttp_tls").into_owned()
+                    }
+                };
+                send_progress(&tx, 4, 7, format!("{} ({})", step_text, ip_version.label()));
 
-                        // Pad with Reality XHTTP to reach 20 total.
-                        // H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，兜底优先用它；
-                        // H2 的 TLS 批次已占 TCP 443，兜底让开。
-                        let reality_count = 20_usize.saturating_sub(result.created_count);
-                        match ConfigManager::batch_create_xhttp_reality_enhanced(
-                            reality_count,
-                            ip_version,
-                            padding_prefers_443(alpn),
-                        )
-                        .await
-                        {
-                            Ok(reality_result) => {
-                                all_links.extend(reality_result.links);
-                                let _ = adapter
-                                    .send_message(
-                                        &target,
-                                        MessageContent {
-                                            text: t!("ops.deploy_created_xhttp_bonus",
-                                                    "0" => ip_version.label(),
-                                                    "1" => reality_result.created_count.to_string(),
-                                                    "2" => reality_result.config_file.as_deref().unwrap_or("?"))
-                                            .into_owned(),
-                                            markup: None,
-                                        },
-                                    )
-                                    .await;
-                            }
-                            Err(e) => {
-                                let _ = tx.send(
-                                    t!("ops.deploy_fail",
-                                        "0" => format!("{}: {}", t!("ops.deploy_fail_xhttp"), e)
-                                    )
-                                    .to_string(),
-                                );
-                                failed = true;
-                            }
+                let mut tls_created = 0usize;
+                for alpn in tls_alpns_for_plan(plan) {
+                    match ConfigManager::batch_create_xhttp_tls_enhanced(
+                        domain, cert_paths, ip_version, *alpn,
+                    )
+                    .await
+                    {
+                        Ok(result) => {
+                            tls_created += result.created_count;
+                            all_links.extend(result.links);
+                            let done_text = match alpn {
+                                XhttpAlpn::H3 => t!("xray.xhttp_h3_done",
+                                    "0" => result.created_count.to_string(),
+                                    "1" => domain.as_str())
+                                .into_owned(),
+                                XhttpAlpn::H2 => t!("ops.deploy_created_xhttp_tls",
+                                    "0" => ip_version.label(),
+                                    "1" => result.created_count.to_string(),
+                                    "2" => result.config_file.as_deref().unwrap_or("?"))
+                                .into_owned(),
+                            };
+                            let _ = adapter
+                                .send_message(
+                                    &target,
+                                    MessageContent {
+                                        text: done_text,
+                                        markup: None,
+                                    },
+                                )
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(
+                                t!("ops.deploy_fail",
+                                    "0" => format!("{}: {}", t!("ops.deploy_fail_xhttp_tls"), e)
+                                )
+                                .to_string(),
+                            );
+                            failed = true;
+                            break;
                         }
                     }
-                    Err(e) => {
-                        let _ = tx.send(
-                            t!("ops.deploy_fail",
-                                "0" => format!("{}: {}", t!("ops.deploy_fail_xhttp_tls"), e)
-                            )
-                            .to_string(),
-                        );
-                        failed = true;
+                }
+
+                if !failed {
+                    // Pad with Reality XHTTP to reach 20 total.
+                    // 双栈已占满 TCP/UDP 443，兜底必须让开。
+                    let reality_count = 20_usize.saturating_sub(tls_created);
+                    match ConfigManager::batch_create_xhttp_reality_enhanced(
+                        reality_count,
+                        ip_version,
+                        padding_prefers_443(plan),
+                    )
+                    .await
+                    {
+                        Ok(reality_result) => {
+                            all_links.extend(reality_result.links);
+                            let _ = adapter
+                                .send_message(
+                                    &target,
+                                    MessageContent {
+                                        text: t!("ops.deploy_created_xhttp_bonus",
+                                                "0" => ip_version.label(),
+                                                "1" => reality_result.created_count.to_string(),
+                                                "2" => reality_result.config_file.as_deref().unwrap_or("?"))
+                                        .into_owned(),
+                                        markup: None,
+                                    },
+                                )
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(
+                                t!("ops.deploy_fail",
+                                    "0" => format!("{}: {}", t!("ops.deploy_fail_xhttp"), e)
+                                )
+                                .to_string(),
+                            );
+                            failed = true;
+                        }
                     }
                 }
             }
@@ -867,14 +888,46 @@ mod tests {
     use crate::core::security::acme::{CertPaths, XhttpDeployMode};
     use std::path::PathBuf;
 
-    /// H3 的 TLS 批次只占 UDP 443，TCP 443 空闲，Reality 兜底应优先用它；
-    /// H2 的 TLS 批次占 TCP 443，Reality 兜底必须让开。
+    /// 只有 H3-only 的 TLS 批次会把 TCP 443 留给 Reality 兜底；
+    /// H2 与双栈都占用了 TCP 443，兜底必须让开。
     #[test]
     fn padding_prefers_443_only_for_h3() {
+        use super::OneClickTlsPlan;
+
+        assert!(!super::padding_prefers_443(OneClickTlsPlan::H2));
+        assert!(!super::padding_prefers_443(OneClickTlsPlan::Dual));
+        assert!(super::padding_prefers_443(OneClickTlsPlan::H3));
+    }
+
+    /// 双栈必须先 H2（TCP 443）再 H3（UDP 443），保证两批各自探测自己的协议。
+    #[test]
+    fn one_click_dual_plan_creates_h2_then_h3() {
+        use super::{OneClickTlsPlan, tls_alpns_for_plan};
         use crate::core::xray::config::XhttpAlpn;
 
-        assert!(!super::padding_prefers_443(XhttpAlpn::H2));
-        assert!(super::padding_prefers_443(XhttpAlpn::H3));
+        assert_eq!(
+            tls_alpns_for_plan(OneClickTlsPlan::Dual),
+            &[XhttpAlpn::H2, XhttpAlpn::H3]
+        );
+        assert_eq!(tls_alpns_for_plan(OneClickTlsPlan::H2), &[XhttpAlpn::H2]);
+        assert_eq!(tls_alpns_for_plan(OneClickTlsPlan::H3), &[XhttpAlpn::H3]);
+    }
+
+    /// 一键部署的灰云说明与双栈进度文案必须三语齐全。
+    #[test]
+    fn one_click_dual_i18n_keys_exist_in_all_locales() {
+        let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
+        for loc in ["en", "zh", "ja"] {
+            let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
+                .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
+            for key in ["one_click_grey_cloud_notice", "deploy_step_xhttp_tls_dual"] {
+                let prefix = format!("  {key}: \"");
+                assert!(
+                    text.lines().any(|line| line.starts_with(&prefix)),
+                    "{loc}.yml 缺少 ops.{key}"
+                );
+            }
+        }
     }
 
     fn tls_mode(domain: &str) -> XhttpDeployMode {
