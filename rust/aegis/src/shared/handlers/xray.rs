@@ -517,8 +517,9 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
 
 fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
-        DomainFlowSource::XhttpH3 | DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
-        _ => XhttpAlpn::H2,
+        DomainFlowSource::Standalone => XhttpAlpn::H2,
+        DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH3"),
     }
 }
 
@@ -1925,11 +1926,10 @@ async fn handle_xhttp_batch_init(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-/// 域名流程在回调里的短标识。
+/// 只有批量备份仍让用户选 H2/H3；一键部署固定双栈。
 fn tls_alpn_flow(source: DomainFlowSource) -> Option<&'static str> {
     match source {
         DomainFlowSource::Standalone => Some("standalone"),
-        DomainFlowSource::OneClick => Some("one_click"),
         _ => None,
     }
 }
@@ -4031,9 +4031,22 @@ async fn handle_domain_yes(event: &CallbackEvent, state: &AppState, data: &str) 
     let Some(source) = parse_domain_source(data) else {
         return Ok(HandlerAction::Done);
     };
-    // 有域名 → 先选 H2 / H3，再进入域名输入。
+    // 批量备份仍先选 H2 / H3；一键部署固定双栈，只发灰云说明。
     if let Some(flow) = tls_alpn_flow(source) {
         return show_tls_alpn_choice(event, flow).await;
+    }
+    if source == DomainFlowSource::OneClick {
+        event
+            .adapter
+            .edit_message(
+                &event.target,
+                &event.msg_id,
+                MessageContent {
+                    text: t!("ops.one_click_grey_cloud_notice").into_owned(),
+                    markup: None,
+                },
+            )
+            .await?;
     }
     start_domain_flow(event, state, source).await
 }
@@ -4058,8 +4071,13 @@ async fn handle_domain_no(event: &CallbackEvent, data: &str) -> HandlerResult {
             session_timeout_secs: event.session_timeout_secs,
         };
         tokio::spawn(async move {
-            if let Err(e) =
-                crate::shared::handlers::ops::run_one_click(event, (), mode, XhttpAlpn::H2).await
+            if let Err(e) = crate::shared::handlers::ops::run_one_click(
+                event,
+                (),
+                mode,
+                crate::shared::handlers::ops::OneClickTlsPlan::H2,
+            )
+            .await
             {
                 log::error!("run_one_click Reality failed: {}", e);
             }
@@ -4311,18 +4329,9 @@ mod tests {
     }
 
     #[test]
-    fn xhttp_h3_source_selects_h3_alpn() {
+    fn standalone_xhttp_alpn_mapping() {
+        assert_eq!(alpn_for_source(DomainFlowSource::Standalone), XhttpAlpn::H2);
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
-        assert_eq!(alpn_for_source(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
-        for source in [
-            DomainFlowSource::Standalone,
-            DomainFlowSource::OneClick,
-            DomainFlowSource::CustomAllowlist,
-            DomainFlowSource::CustomAllowlistCheck,
-            DomainFlowSource::Xdns,
-        ] {
-            assert_eq!(alpn_for_source(source), XhttpAlpn::H2, "{source:?}");
-        }
     }
 
     fn alpn_event(adapter: &Arc<XdriveMockAdapter>, data: &str) -> CallbackEvent {
@@ -4358,33 +4367,85 @@ mod tests {
         (adapter, state)
     }
 
+    #[test]
+    fn tls_alpn_selector_only_for_standalone() {
+        assert_eq!(
+            tls_alpn_flow(DomainFlowSource::Standalone),
+            Some("standalone")
+        );
+        assert_eq!(tls_alpn_flow(DomainFlowSource::OneClick), None);
+    }
+
     #[tokio::test]
-    async fn domain_yes_shows_xhttp_tls_alpn_choice_for_both_flows() {
-        for flow in ["standalone", "one_click"] {
-            let data = format!("xhttp_domain_yes:{flow}");
-            let adapter = Arc::new(XdriveMockAdapter::default());
-            let state = alpn_state(&adapter);
+    async fn domain_yes_standalone_still_shows_alpn_choice() {
+        let data = "xhttp_domain_yes:standalone";
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
 
-            handle_domain_yes(&alpn_event(&adapter, &data), &state, &data)
-                .await
-                .unwrap();
+        handle_domain_yes(&alpn_event(&adapter, data), &state, data)
+            .await
+            .unwrap();
 
-            let sent = adapter.sent.lock().unwrap().clone();
-            assert_eq!(
-                sent.last().map(String::as_str),
-                Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
-                "{flow} 应显示 ALPN 选择标题"
-            );
-            let buttons = adapter.button_data.lock().unwrap().clone();
-            for action in ["h2", "h3", "back"] {
-                let want = format!("u_xhttp_tls_alpn:{flow}:{action}");
-                assert!(buttons.contains(&want), "{flow} 缺少 {want}: {buttons:?}");
-            }
-            assert!(
-                state.domain_input_snapshot("42").await.is_none(),
-                "{flow} 不应直接进入域名输入"
-            );
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "standalone 不应额外发送灰云说明");
+        assert!(
+            !sent
+                .iter()
+                .any(|s| s == t!("ops.one_click_grey_cloud_notice").as_ref()),
+            "standalone 不应出现一键部署灰云说明"
+        );
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+            "standalone 应显示 ALPN 选择标题"
+        );
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        for action in ["h2", "h3", "back"] {
+            let want = format!("u_xhttp_tls_alpn:standalone:{action}");
+            assert!(buttons.contains(&want), "缺少 {want}: {buttons:?}");
         }
+        assert!(
+            state.domain_input_snapshot("42").await.is_none(),
+            "standalone 不应直接进入域名输入"
+        );
+    }
+
+    #[tokio::test]
+    async fn domain_yes_one_click_sends_grey_cloud_notice_then_prompts() {
+        let data = "xhttp_domain_yes:one_click";
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+
+        handle_domain_yes(&alpn_event(&adapter, data), &state, data)
+            .await
+            .unwrap();
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "一键部署应先发灰云说明，再发域名提示");
+        assert_eq!(
+            sent[0],
+            t!("ops.one_click_grey_cloud_notice").as_ref(),
+            "第一条必须是独立的灰云说明"
+        );
+        assert_eq!(
+            sent[1],
+            t!("domain.input_prompt").as_ref(),
+            "第二条才是域名输入提示"
+        );
+        assert!(
+            sent[0].contains("443"),
+            "灰云说明应写明 443 双栈：{}",
+            sent[0]
+        );
+        assert!(
+            adapter.button_data.lock().unwrap().is_empty(),
+            "一键部署不应再显示 H2/H3 选择按钮"
+        );
+        let snapshot = state
+            .domain_input_snapshot("42")
+            .await
+            .expect("一键部署应直接进入域名输入");
+        assert_eq!(snapshot.source, DomainFlowSource::OneClick);
     }
 
     #[tokio::test]

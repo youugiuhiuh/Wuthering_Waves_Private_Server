@@ -8,8 +8,8 @@ use crate::app::state::AppState;
 use crate::common::{MessageContent, MessageId, TargetId};
 use crate::core::security::acme::XhttpDeployMode;
 use crate::core::types::DomainFlowSource;
-use crate::core::xray::config::XhttpAlpn;
 use crate::shared::handlers::message::{self, MessageAction};
+use crate::shared::handlers::ops::OneClickTlsPlan;
 use crate::shared::types::{
     BotCommand, BotEvent, CallbackEvent, CommandEvent, HandlerAction, MessageEvent, TimeoutStatus,
 };
@@ -218,13 +218,13 @@ pub fn domain_resume_target(
     }
 }
 
-/// 一键部署的两个 ACME 来源只差 ALPN；Reality 分支不使用该值。
-fn one_click_alpn(source: DomainFlowSource) -> XhttpAlpn {
+/// 一键部署的两个 ACME 来源：默认双栈；旧 H3-only 回调保持单栈。
+fn one_click_tls_plan(source: DomainFlowSource) -> OneClickTlsPlan {
     match source {
-        DomainFlowSource::OneClick => XhttpAlpn::H2,
-        DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
+        DomainFlowSource::OneClick => OneClickTlsPlan::Dual,
+        DomainFlowSource::OneClickH3 => OneClickTlsPlan::H3,
         // 只有这两个来源会进入 TLS 分支；其余来源不应调用本函数。
-        _ => unreachable!("one_click_alpn 只处理 OneClick / OneClickH3"),
+        _ => unreachable!("one_click_tls_plan 只处理 OneClick / OneClickH3"),
     }
 }
 
@@ -349,10 +349,10 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
                     };
                     let domain = domain.clone();
                     let cert_paths = cert_paths.clone();
-                    let alpn = one_click_alpn(source_val);
+                    let plan = one_click_tls_plan(source_val);
                     tokio::spawn(async move {
                         let mode = XhttpDeployMode::Tls { domain, cert_paths };
-                        if let Err(e) = handlers::ops::run_one_click(event, (), mode, alpn).await {
+                        if let Err(e) = handlers::ops::run_one_click(event, (), mode, plan).await {
                             log::error!("run_one_click TLS failed: {}", e);
                         }
                     });
@@ -963,12 +963,18 @@ mod tests {
     }
 
     #[test]
-    fn one_click_source_selects_alpn() {
+    fn one_click_source_selects_dual_plan() {
         use crate::core::types::DomainFlowSource;
-        use crate::core::xray::config::XhttpAlpn;
+        use crate::shared::handlers::ops::OneClickTlsPlan;
 
-        assert_eq!(one_click_alpn(DomainFlowSource::OneClick), XhttpAlpn::H2);
-        assert_eq!(one_click_alpn(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
+        assert_eq!(
+            one_click_tls_plan(DomainFlowSource::OneClick),
+            OneClickTlsPlan::Dual
+        );
+        assert_eq!(
+            one_click_tls_plan(DomainFlowSource::OneClickH3),
+            OneClickTlsPlan::H3
+        );
     }
 
     #[test]
