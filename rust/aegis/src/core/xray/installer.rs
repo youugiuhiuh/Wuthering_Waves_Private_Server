@@ -983,13 +983,17 @@ pub async fn ensure_directories() -> Result<()> {
     Ok(())
 }
 
-async fn install_systemd_service() -> Result<()> {
-    const SERVICE_PATH: &str = "/etc/systemd/system/wwps-core.service";
-    let unit = format!(
-        "[Unit]\nDescription=wwps-core Service\nAfter=network.target\n\n[Service]\nUser=root\nType=simple\nExecStart={}/wwps-core run -confdir {}/conf\nRestart=always\nRestartSec=5\nLimitNOFILE=51200\n\n[Install]\nWantedBy=multi-user.target\n",
+fn core_service_unit() -> String {
+    format!(
+        "[Unit]\nDescription=wwps-core Service\nAfter=network.target\nStartLimitIntervalSec=30\nStartLimitBurst=10\n\n[Service]\nUser=root\nType=simple\nExecStart={}/wwps-core run -confdir {}/conf\nRestart=always\nRestartSec=5\nLimitNOFILE=51200\n\n[Install]\nWantedBy=multi-user.target\n",
         xray::DIR,
         xray::DIR
-    );
+    )
+}
+
+async fn install_systemd_service() -> Result<()> {
+    const SERVICE_PATH: &str = "/etc/systemd/system/wwps-core.service";
+    let unit = core_service_unit();
 
     fs::write(SERVICE_PATH, unit)
         .await
@@ -1639,5 +1643,16 @@ mod tests {
             !body.contains("WarpScope::default()"),
             "不得在代码里回退到类型默认值（Domain）"
         );
+    }
+
+    #[test]
+    fn core_service_unit_sets_start_limit() {
+        let unit = core_service_unit();
+        let unit_section = unit
+            .split("[Service]")
+            .next()
+            .expect("unit 必须有 [Unit] 段");
+        assert!(unit_section.contains("StartLimitIntervalSec=30"));
+        assert!(unit_section.contains("StartLimitBurst=10"));
     }
 }
