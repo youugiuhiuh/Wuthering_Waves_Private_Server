@@ -213,7 +213,7 @@ ops:
   sys_update_fail: "❌ 系统更新失败: %{0}"
   deploy_start: "🚀 一键部署已启动 (后台执行)"
   deploy_success: "✅ 一键部署完成，所有服务已就绪"
-  deploy_partial_success: "⚠️ 一键部署部分完成：H3 创建失败，H2 与其余节点已创建。请查看上方错误并重试 H3。"
+  deploy_partial_success: "⚠️ 一键部署部分完成：H3 创建失败，H2 与其余节点已创建。请查看上方错误；如需补建 H3，请使用「批量备份 → 有域名 → H3」。"
   deploy_fail: "❌ 一键部署失败: %{0}"
   deploy_step_tune: "正在应用网络优化..."
   deploy_step_xray_init: "正在初始化 Xray 核心..."
