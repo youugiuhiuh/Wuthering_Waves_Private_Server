@@ -1422,6 +1422,22 @@ impl ConfigManager {
         matches!((core_started, conf_mtime), (Some(start), Some(mtime)) if mtime > start)
     }
 
+    /// 结合调用方意图与 `needs_core_restart` 的最终判定。
+    ///
+    /// 只有启动路径（后续没有 reload）才允许 `restart_on_stale = true`；
+    /// `reload_core()` / 安装流程会在本函数收尾后自己重启，再自愈重启一次
+    /// 会触发 systemd StartLimitBurst。
+    fn should_restart_for_config(
+        restart_on_stale: bool,
+        patched: usize,
+        core_running: bool,
+        core_started: Option<u64>,
+        conf_mtime: Option<u64>,
+    ) -> bool {
+        restart_on_stale
+            && Self::needs_core_restart(patched, core_running, core_started, conf_mtime)
+    }
+
     /// 目录下 `*_inbounds.json` 的最新修改时间（Unix 秒）。
     async fn newest_conf_mtime(dir: &Path) -> Option<u64> {
         let mut newest: Option<u64> = None;
@@ -1550,7 +1566,8 @@ impl ConfigManager {
         (files_changed, inbounds_patched)
     }
 
-    pub async fn ensure_base_config() -> Result<()> {
+    /// `restart_on_stale`: true = 启动自愈（之后无 reload）；false = 调用方随后会立即重启，避免 systemd 双重启动。
+    pub async fn ensure_base_config(restart_on_stale: bool) -> Result<()> {
         use crate::core::paths::xray;
 
         if let Err(e) = crate::core::system::maintenance::MaintenanceManager::ensure_geodata().await
@@ -1572,7 +1589,13 @@ impl ConfigManager {
         let (core_running, _) = crate::core::system::SystemMonitor::get_core_status().await;
         let core_start = Self::core_start_unix();
         let conf_mtime = Self::newest_conf_mtime(Path::new(xray::CONF_DIR)).await;
-        if Self::needs_core_restart(inbounds, core_running, core_start, conf_mtime) {
+        if Self::should_restart_for_config(
+            restart_on_stale,
+            inbounds,
+            core_running,
+            core_start,
+            conf_mtime,
+        ) {
             match crate::core::system::maintenance::MaintenanceManager::control_service(
                 "wwps-core",
                 crate::core::cmd_action::ServiceAction::Restart,
@@ -1594,7 +1617,12 @@ impl ConfigManager {
             }
         } else if inbounds > 0 {
             log::warn!(
-                "REALITY fallback 限速已补齐：{inbounds} 个入站 / {files} 个文件（核心未运行，下次启动生效）"
+                "REALITY fallback 限速已补齐：{inbounds} 个入站 / {files} 个文件（{}）",
+                if core_running {
+                    "核心重启后生效"
+                } else {
+                    "核心未运行，下次启动生效"
+                }
             );
         }
 
@@ -2972,6 +3000,31 @@ mod tests {
         // 时间读不到 → 不冒险。
         assert!(!ConfigManager::needs_core_restart(0, true, None, Some(2)));
         assert!(!ConfigManager::needs_core_restart(0, true, Some(1), None));
+    }
+
+    #[test]
+    fn ensure_base_config_respects_restart_flag() {
+        assert!(!ConfigManager::should_restart_for_config(
+            false,
+            1,
+            true,
+            Some(1),
+            Some(1)
+        ));
+        assert!(!ConfigManager::should_restart_for_config(
+            false,
+            0,
+            true,
+            Some(1),
+            Some(2)
+        ));
+        assert!(ConfigManager::should_restart_for_config(
+            true,
+            0,
+            true,
+            Some(1),
+            Some(2)
+        ));
     }
 
     #[test]

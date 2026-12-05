@@ -150,7 +150,7 @@ impl MaintenanceManager {
             crate::core::system::SystemMonitor::get_core_status().await;
 
         if wwps_core_running {
-            crate::core::xray::config::ConfigManager::ensure_base_config().await?;
+            crate::core::xray::config::ConfigManager::ensure_base_config(false).await?;
             Self::control_service("wwps-core", ServiceAction::Restart).await?;
         }
 
