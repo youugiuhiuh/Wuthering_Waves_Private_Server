@@ -1566,6 +1566,7 @@ impl ConfigManager {
         (files_changed, inbounds_patched)
     }
 
+    /// `restart_on_stale`: true = 启动自愈（之后无 reload）；false = 调用方随后会立即重启，避免 systemd 双重启动。
     pub async fn ensure_base_config(restart_on_stale: bool) -> Result<()> {
         use crate::core::paths::xray;
 
@@ -1616,7 +1617,12 @@ impl ConfigManager {
             }
         } else if inbounds > 0 {
             log::warn!(
-                "REALITY fallback 限速已补齐：{inbounds} 个入站 / {files} 个文件（核心未运行，下次启动生效）"
+                "REALITY fallback 限速已补齐：{inbounds} 个入站 / {files} 个文件（{}）",
+                if core_running {
+                    "核心重启后生效"
+                } else {
+                    "核心未运行，下次启动生效"
+                }
             );
         }
 
