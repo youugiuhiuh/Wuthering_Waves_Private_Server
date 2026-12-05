@@ -209,6 +209,7 @@ ops:
   sys_update_fail: "❌ システム更新失敗: %{0}"
   deploy_start: "🚀 ワンクリックデプロイを開始しました (バックグラウンド)"
   deploy_success: "✅ ワンクリックデプロイ完了、すべてのサービスが準備できました"
+  deploy_partial_success: "⚠️ ワンクリックデプロイは一部完了しました：H3 の作成に失敗しましたが、H2 と残りのノードは作成済みです。上のエラーを確認して H3 を再試行してください。"
   deploy_fail: "❌ ワンクリックデプロイ失敗: %{0}"
   deploy_step_tune: "ネットワーク最適化を適用中..."
   deploy_step_xray_init: "Xray コアを初期化中..."

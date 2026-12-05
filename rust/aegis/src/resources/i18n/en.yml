@@ -209,6 +209,7 @@ ops:
   sys_update_fail: "❌ System update failed: %{0}"
   deploy_start: "🚀 One-click deploy started (background)"
   deploy_success: "✅ One-click deploy complete, all services ready"
+  deploy_partial_success: "⚠️ One-click deploy partially completed: H3 creation failed, but H2 and the remaining nodes were created. Check the error above and retry H3."
   deploy_fail: "❌ One-click deploy failed: %{0}"
   deploy_step_tune: "Applying network optimization..."
   deploy_step_xray_init: "Initializing Xray core..."

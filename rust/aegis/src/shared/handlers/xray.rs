@@ -517,8 +517,9 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
 
 fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
-        DomainFlowSource::XhttpH3 | DomainFlowSource::OneClickH3 => XhttpAlpn::H3,
-        _ => XhttpAlpn::H2,
+        DomainFlowSource::Standalone => XhttpAlpn::H2,
+        DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH3"),
     }
 }
 
@@ -4037,8 +4038,9 @@ async fn handle_domain_yes(event: &CallbackEvent, state: &AppState, data: &str) 
     if source == DomainFlowSource::OneClick {
         event
             .adapter
-            .send_message(
+            .edit_message(
                 &event.target,
+                &event.msg_id,
                 MessageContent {
                     text: t!("ops.one_click_grey_cloud_notice").into_owned(),
                     markup: None,
@@ -4327,18 +4329,9 @@ mod tests {
     }
 
     #[test]
-    fn xhttp_h3_source_selects_h3_alpn() {
+    fn standalone_xhttp_alpn_mapping() {
+        assert_eq!(alpn_for_source(DomainFlowSource::Standalone), XhttpAlpn::H2);
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
-        assert_eq!(alpn_for_source(DomainFlowSource::OneClickH3), XhttpAlpn::H3);
-        for source in [
-            DomainFlowSource::Standalone,
-            DomainFlowSource::OneClick,
-            DomainFlowSource::CustomAllowlist,
-            DomainFlowSource::CustomAllowlistCheck,
-            DomainFlowSource::Xdns,
-        ] {
-            assert_eq!(alpn_for_source(source), XhttpAlpn::H2, "{source:?}");
-        }
     }
 
     fn alpn_event(adapter: &Arc<XdriveMockAdapter>, data: &str) -> CallbackEvent {
@@ -4394,6 +4387,13 @@ mod tests {
             .unwrap();
 
         let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "standalone 不应额外发送灰云说明");
+        assert!(
+            !sent
+                .iter()
+                .any(|s| s == t!("ops.one_click_grey_cloud_notice").as_ref()),
+            "standalone 不应出现一键部署灰云说明"
+        );
         assert_eq!(
             sent.last().map(String::as_str),
             Some(t!("xray.xhttp_tls_alpn_title").as_ref()),

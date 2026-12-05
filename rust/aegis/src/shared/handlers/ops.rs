@@ -536,6 +536,12 @@ fn tls_alpns_for_plan(plan: OneClickTlsPlan) -> &'static [XhttpAlpn] {
     }
 }
 
+/// 双栈里 H3 失败但 H2 已成功时继续补位并交付 H2；
+/// 只有 H2 失败或单栈失败才整体中止。
+fn tls_failure_aborts(plan: OneClickTlsPlan, alpn: XhttpAlpn, created: usize) -> bool {
+    !(matches!(plan, OneClickTlsPlan::Dual) && matches!(alpn, XhttpAlpn::H3) && created > 0)
+}
+
 /// Reality 兜底是否应优先占用 443。
 /// 只有 H3-only 会留下空闲的 TCP 443；H2 与双栈都已占用，兜底必须让开。
 fn padding_prefers_443(plan: OneClickTlsPlan) -> bool {
@@ -558,6 +564,7 @@ pub async fn run_one_click(
         });
 
     let mut failed = false;
+    let mut partial = false;
     let mut all_links: Vec<String> = Vec::new();
 
     send_progress(&tx, 1, 7, t!("ops.deploy_step_tune"));
@@ -703,8 +710,11 @@ pub async fn run_one_click(
                                 )
                                 .to_string(),
                             );
-                            failed = true;
-                            break;
+                            if tls_failure_aborts(plan, *alpn, tls_created) {
+                                failed = true;
+                                break;
+                            }
+                            partial = true;
                         }
                     }
                 }
@@ -818,7 +828,7 @@ pub async fn run_one_click(
     // 手动入口保留：`handle_kcp_ok` → `ConfigManager::batch_create_kcp`。
     // 如需恢复一键部署里的这两步，创建代码需从 git 历史取回。
 
-    if !failed && !all_links.is_empty() {
+    if !all_links.is_empty() {
         let combined = all_links.join("\n\n");
         if let Ok(msg) = adapter
             .send_message(
@@ -857,14 +867,13 @@ pub async fn run_one_click(
     }
 
     if !failed {
+        let text = if partial {
+            t!("ops.deploy_partial_success").into_owned()
+        } else {
+            t!("ops.deploy_success").into_owned()
+        };
         let _ = adapter
-            .send_message(
-                &target,
-                MessageContent {
-                    text: t!("ops.deploy_success").into_owned(),
-                    markup: None,
-                },
-            )
+            .send_message(&target, MessageContent { text, markup: None })
             .await;
     }
 
@@ -913,6 +922,19 @@ mod tests {
         assert_eq!(tls_alpns_for_plan(OneClickTlsPlan::H3), &[XhttpAlpn::H3]);
     }
 
+    /// 双栈里 H3 失败但 H2 已成功时，不能把已写入的 H2 节点连同链接一起丢掉；
+    /// 只有 H2 失败或单栈失败才整体中止。
+    #[test]
+    fn h3_failure_after_h2_is_partial_not_abort() {
+        use super::{OneClickTlsPlan, tls_failure_aborts};
+        use crate::core::xray::config::XhttpAlpn;
+
+        assert!(tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H2, 0));
+        assert!(!tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H3, 1));
+        assert!(tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H3, 0));
+        assert!(tls_failure_aborts(OneClickTlsPlan::H3, XhttpAlpn::H3, 0));
+    }
+
     /// 一键部署的灰云说明与双栈进度文案必须三语齐全。
     #[test]
     fn one_click_dual_i18n_keys_exist_in_all_locales() {
@@ -920,7 +942,11 @@ mod tests {
         for loc in ["en", "zh", "ja"] {
             let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
                 .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
-            for key in ["one_click_grey_cloud_notice", "deploy_step_xhttp_tls_dual"] {
+            for key in [
+                "one_click_grey_cloud_notice",
+                "deploy_step_xhttp_tls_dual",
+                "deploy_partial_success",
+            ] {
                 let prefix = format!("  {key}: \"");
                 assert!(
                     text.lines().any(|line| line.starts_with(&prefix)),
