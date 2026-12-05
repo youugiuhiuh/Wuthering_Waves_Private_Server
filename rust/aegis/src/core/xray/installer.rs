@@ -581,7 +581,7 @@ impl<'a> RealityInstallerInternal<'a> {
             .context("安装依赖失败")?;
         Self::step_install_core(probe.arch).await?;
         Self::step_configure_service().await?;
-        if let Err(e) = crate::core::xray::config::ConfigManager::ensure_base_config().await {
+        if let Err(e) = crate::core::xray::config::ConfigManager::ensure_base_config(false).await {
             log::warn!("创建 Xray-core 基础配置失败: {}", e);
         }
         if let Err(e) = crate::core::system::maintenance::MaintenanceManager::ensure_geodata().await

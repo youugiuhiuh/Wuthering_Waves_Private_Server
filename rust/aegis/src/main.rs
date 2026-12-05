@@ -165,7 +165,7 @@ async fn main() -> Result<()> {
     main::runtime::apply_configured_language(&state).await;
 
     // 确保与自愈 Xray 基础配置（自动检测主机 IPv6 出口路由并适配 UseIPv4 策略）
-    if let Err(e) = aegis::core::xray::config::ConfigManager::ensure_base_config().await {
+    if let Err(e) = aegis::core::xray::config::ConfigManager::ensure_base_config(true).await {
         log::warn!("确保 Xray 基础配置失败: {}", e);
     }
 
