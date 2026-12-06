@@ -16,11 +16,12 @@ use crate::core::xray::xdns::{
     XDNS_MAX_DOMAINS, XdnsPreflightError, XdnsSpec, preflight_xdns, split_xdns_domains,
 };
 use crate::core::xray::{ConfigManager, KcpMask, Proto, XdnsResolver};
+use crate::shared::config_browser::{self, ConfigGroup, Entry, Page};
 use crate::shared::handlers::message::provider_credential_guidance;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
 use crate::utils;
 use rust_i18n::t;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ── Standalone TLS xhttp ──────────────────────────────────────────────
 
@@ -1734,46 +1735,242 @@ async fn handle_cfg_del_exec_count(event: &CallbackEvent) -> HandlerResult {
     Ok(HandlerAction::Redirect(format!("cfg_del_count:{}", filter)))
 }
 
-// ── delete_select ────────────────────────────────────────────────────
+// ── delete browser: 分组 → 分页 → 单条 ───────────────────────────────
 
-async fn handle_cfg_del_select(event: &CallbackEvent) -> HandlerResult {
-    let data = event.data.as_str();
-    let filter = data.strip_prefix("cfg_del_select:").unwrap_or("all");
-    let files = if filter == "all" {
-        ConfigManager::list_all_inbound_files()
-            .await
-            .unwrap_or_default()
-    } else {
-        let proto = match filter {
-            "reality" => Proto::Vision,
-            "xhttp" => Proto::XHTTP,
-            "kcp" => Proto::Kcp,
-            "hysteria2" => Proto::Hysteria2,
-            _ => Proto::Vision,
+/// 「删本组最旧 N 个」的 N（Spec §5.4）。
+const GROUP_BATCH_N: usize = 10;
+
+/// 当前列表里的文件路径：名字已在列表里精确命中，所以只需拼回同一目录。
+fn config_path(name: &str) -> PathBuf {
+    Path::new(crate::core::paths::xray::CONF_DIR).join(name)
+}
+
+/// `xf:<name>` / `xc:<name>` → basename。前缀不符、空名、带分隔符都判非法，
+/// 让调用方在碰盘之前 return。
+fn parse_file_callback<'a>(data: &'a str, prefix: &str) -> Option<&'a str> {
+    let name = data.strip_prefix(prefix)?;
+    if name.is_empty() || name.contains(['/', ':']) {
+        return None;
+    }
+    Some(name)
+}
+
+/// `xd:<key>`（第 1 页）与 `xp:<key>:<page>`：页码 1 起算，组 key 必须能反查。
+fn parse_group_page(data: &str) -> Option<(ConfigGroup, usize)> {
+    if let Some(key) = data.strip_prefix("xd:") {
+        return Some((ConfigGroup::from_key(key)?, 1));
+    }
+    let (key, page) = data.strip_prefix("xp:")?.rsplit_once(':')?;
+    let group = ConfigGroup::from_key(key)?;
+    let page: usize = page.parse().ok()?;
+    (page > 0).then_some((group, page))
+}
+
+/// `<prefix><key>:<n>`（`xn:` / `xny:`）。n 必须为正：删 0 个是死按钮。
+fn parse_group_n(data: &str, prefix: &str) -> Option<(ConfigGroup, usize)> {
+    let (key, n) = data.strip_prefix(prefix)?.rsplit_once(':')?;
+    let group = ConfigGroup::from_key(key)?;
+    let n: usize = n.parse().ok()?;
+    (n > 0).then_some((group, n))
+}
+
+/// `<prefix><key>`（`xg:` / `xgy:`）。
+fn parse_group_key(data: &str, prefix: &str) -> Option<ConfigGroup> {
+    ConfigGroup::from_key(data.strip_prefix(prefix)?)
+}
+
+/// 在用户正看的这份列表里按 basename 精确匹配。命不中就是已经不在（或被伪造），
+/// 调用方据此一个文件都不删——按下标取文件的旧实现正是删错的病根。
+fn resolve_entry<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
+    entries.iter().find(|e| e.name == name)
+}
+
+fn group_display_name(group: ConfigGroup) -> &'static str {
+    match group {
+        ConfigGroup::Reality => "Reality",
+        ConfigGroup::Xhttp => "XHTTP",
+        ConfigGroup::Kcp => "KCP",
+        ConfigGroup::XrayHysteria2 | ConfigGroup::Hy2 => "Hysteria2",
+        ConfigGroup::Xdrive => "XDrive",
+        ConfigGroup::Tuic => "TUIC",
+        ConfigGroup::Other => "Other",
+    }
+}
+
+fn json_port(value: &serde_json::Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// 当前列表的条目（label 已填充）。每次渲染都重新枚举：回调不带任何位置状态。
+async fn list_entries() -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for path in ConfigManager::list_all_inbound_files()
+        .await
+        .unwrap_or_default()
+    {
+        let Some(name) = Path::new(&path).file_name().and_then(|n| n.to_str()) else {
+            continue;
         };
-        ConfigManager::list_inbound_files_by_proto(proto)
-            .await
-            .unwrap_or_default()
-    };
-    let filter_label = match filter {
-        "reality" => t!("xray.filter_reality"),
-        "xhttp" => t!("xray.filter_xhttp"),
-        "kcp" => t!("xray.filter_kcp"),
-        "hysteria2" => t!("xray.filter_hysteria2"),
-        _ => t!("xray.filter_all"),
-    };
-    let mut rows = Vec::new();
-    for (i, path) in files.iter().enumerate().take(50) {
-        let filename = path.split('/').next_back().unwrap_or("Unknown");
+        let (group, ts) = config_browser::parse_entry(name);
+        // 读不到 / JSON 坏掉都不能让这条消失：Value::Null 会让 label 退化成
+        // `{proto} · {name}`，用户仍然能认出它并把它删掉。
+        let json: serde_json::Value = match tokio::fs::read_to_string(&path).await {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+            Err(_) => serde_json::Value::Null,
+        };
+        entries.push(Entry {
+            name: name.to_string(),
+            group,
+            ts,
+            label: config_browser::label_from_config(name, &json, false),
+        });
+    }
+    entries
+}
+
+/// 某组的条目（ts 降序）；组不在列表里说明已经被删空。
+fn group_bucket(entries: Vec<Entry>, group: ConfigGroup) -> Option<Vec<Entry>> {
+    config_browser::group_entries(entries)
+        .into_iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, bucket)| bucket)
+}
+
+async fn load_group(group: ConfigGroup) -> Option<Vec<Entry>> {
+    group_bucket(list_entries().await, group)
+}
+
+/// 分组屏的行：`📁 组名 · n 个 · 最新 …`，末行返回删除管理。
+fn group_rows(groups: &[(ConfigGroup, Vec<Entry>)]) -> Vec<Vec<InlineButton>> {
+    let mut rows: Vec<Vec<InlineButton>> = groups
+        .iter()
+        .map(|(group, entries)| {
+            let name = group_display_name(*group);
+            let count = entries.len().to_string();
+            let latest = entries.iter().filter_map(|e| e.ts).max();
+            let text = match latest {
+                Some(ts) => t!(
+                    "xray.group_row",
+                    "0" => name,
+                    "1" => count,
+                    "2" => config_browser::format_ts(Some(ts))
+                )
+                .into_owned(),
+                None => t!("xray.group_row_no_time", "0" => name, "1" => count).into_owned(),
+            };
+            vec![InlineButton {
+                text,
+                data: format!("xd:{}", group.key()),
+            }]
+        })
+        .collect();
+    rows.push(vec![InlineButton {
+        text: t!("menu.back").into_owned(),
+        data: "m_del_cfg".into(),
+    }]);
+    rows
+}
+
+/// 组内页：每条一行（`xf:{完整名}`），翻页、组级删除、返回。
+fn page_rows(group: ConfigGroup, paged: &Page<'_>, total: usize) -> Vec<Vec<InlineButton>> {
+    let mut rows: Vec<Vec<InlineButton>> = paged
+        .items
+        .iter()
+        .map(|entry| {
+            vec![InlineButton {
+                text: format!(
+                    "🗑 {} · {}",
+                    config_browser::format_ts(entry.ts),
+                    entry.label
+                ),
+                data: format!("xf:{}", entry.name),
+            }]
+        })
+        .collect();
+
+    let mut nav = Vec::new();
+    if paged.page > 1 {
+        nav.push(InlineButton {
+            text: t!("xray.page_prev").into_owned(),
+            data: format!("xp:{}:{}", group.key(), paged.page - 1),
+        });
+    }
+    if paged.page < paged.total_pages {
+        nav.push(InlineButton {
+            text: t!("xray.page_next").into_owned(),
+            data: format!("xp:{}:{}", group.key(), paged.page + 1),
+        });
+    }
+    if !nav.is_empty() {
+        rows.push(nav);
+    }
+
+    // 一页装得下的组不需要「删最旧 N 个」：与「删除本组全部」是同一件事。
+    if total > GROUP_BATCH_N {
         rows.push(vec![InlineButton {
-            text: format!("🗑 {}", filename),
-            data: format!("cfg_del_file:{}:{}", filter, i),
+            text: t!("xray.del_group_n", "0" => GROUP_BATCH_N.to_string()).into_owned(),
+            data: format!("xn:{}:{}", group.key(), GROUP_BATCH_N),
         }]);
     }
     rows.push(vec![InlineButton {
-        text: t!("menu.back").into(),
-        data: "cfg_filter:all".into(),
+        text: t!("xray.del_group_all", "0" => total.to_string()).into_owned(),
+        data: format!("xg:{}", group.key()),
     }]);
+    rows.push(vec![InlineButton {
+        text: t!("xray.back_to_group").into_owned(),
+        data: "cfg_del_select:all".into(),
+    }]);
+    rows
+}
+
+/// 组内位置 → 页码（1 起算），确认页与删完之后的「回原页」都用它。
+fn entry_page(entries: &[Entry], name: &str) -> usize {
+    entries
+        .iter()
+        .position(|e| e.name == name)
+        .map_or(1, |idx| idx / config_browser::PAGE_SIZE + 1)
+}
+
+/// 组内最旧的 n 条：排序结果的尾部。ts=None 的旧名文件本就在末尾，因此最先被删。
+fn oldest_entries(entries: &[Entry], n: usize) -> &[Entry] {
+    &entries[entries.len().saturating_sub(n)..]
+}
+
+/// 将释放的 hop 段：主端口 + 99 个跳跃端口（与 `release_hop_ports` 的区间一致）。
+fn hop_ranges(ports: &[u16]) -> String {
+    if ports.is_empty() {
+        return "—".to_string();
+    }
+    ports
+        .iter()
+        .map(|p| format!("{p}–{}", p + 99))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 名字已不在当前列表：只报一条提示，绝不回退去删别的文件。
+async fn answer_del_not_found(event: &CallbackEvent) -> HandlerResult {
+    event
+        .adapter
+        .answer_callback(
+            &event.target,
+            &event.callback_id,
+            Some(t!("xray.del_not_found").into_owned()),
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_cfg_del_select(event: &CallbackEvent) -> HandlerResult {
+    let entries = list_entries().await;
+    let text = if entries.is_empty() {
+        t!("xray.del_nonexist").into_owned()
+    } else {
+        t!("xray.group_title").into_owned()
+    };
+    let groups = config_browser::group_entries(entries);
 
     event
         .adapter
@@ -1781,132 +1978,277 @@ async fn handle_cfg_del_select(event: &CallbackEvent) -> HandlerResult {
             &event.target,
             &event.msg_id,
             MessageContent {
-                text: t!("xray.del_select_title", "0" => filter_label).into_owned(),
+                text,
+                markup: Some(Markup {
+                    buttons: group_rows(&groups),
+                }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+/// `xd:{group}`：进组即第 1 页，交给 `xp:` 一处渲染。
+async fn handle_cfg_group_enter(event: &CallbackEvent) -> HandlerResult {
+    let Some((group, page)) = parse_group_page(event.data.as_str()) else {
+        return answer_del_not_found(event).await;
+    };
+    Ok(HandlerAction::Redirect(format!(
+        "xp:{}:{}",
+        group.key(),
+        page
+    )))
+}
+
+async fn handle_cfg_group_page(event: &CallbackEvent) -> HandlerResult {
+    let Some((group, page)) = parse_group_page(event.data.as_str()) else {
+        return answer_del_not_found(event).await;
+    };
+    let Some(bucket) = load_group(group).await else {
+        return answer_del_not_found(event).await;
+    };
+
+    let paged = config_browser::paginate(&bucket, page);
+    if paged.page != page {
+        // 页码越界（别人删过 / 手改回调）：收敛到末页并说明，避免「点了没反应」。
+        event
+            .adapter
+            .answer_callback(
+                &event.target,
+                &event.callback_id,
+                Some(t!("xray.page_overflow").into_owned()),
+            )
+            .await?;
+    }
+
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.page_title",
+                    "0" => group_display_name(group),
+                    "1" => paged.page.to_string(),
+                    "2" => paged.total_pages.to_string(),
+                    "3" => bucket.len().to_string()
+                )
+                .into_owned(),
+                markup: Some(Markup {
+                    buttons: page_rows(group, &paged, bucket.len()),
+                }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+/// `xf:{name}`：确认页把代价摊开——标签、完整文件名、端口、将释放的 hop 段。
+async fn handle_cfg_del_file(event: &CallbackEvent) -> HandlerResult {
+    let Some(name) = parse_file_callback(event.data.as_str(), "xf:") else {
+        return answer_del_not_found(event).await;
+    };
+    let entries = list_entries().await;
+    let Some(entry) = resolve_entry(&entries, name) else {
+        return answer_del_not_found(event).await;
+    };
+    let group = entry.group;
+    let label = entry.label.clone();
+    let Some(bucket) = group_bucket(entries, group) else {
+        return answer_del_not_found(event).await;
+    };
+    let page = entry_page(&bucket, name);
+
+    // 端口与 hop 段直接读这一份文件：列表只带 label，不重复解析。
+    let json: serde_json::Value = tokio::fs::read_to_string(config_path(name))
+        .await
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default();
+    let port = json_port(&json["inbounds"][0]["port"])
+        .map_or_else(|| "—".to_string(), |port| port.to_string());
+    let hops = ConfigManager::extract_xray_hy2_hop_ports(&config_path(name).to_string_lossy())
+        .await
+        .unwrap_or_default();
+
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.confirm_delete").into_owned(),
+            data: format!("xc:{name}"),
+        }],
+        vec![InlineButton {
+            text: t!("xray.back_to_group").into_owned(),
+            data: format!("xp:{}:{}", group.key(), page),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.confirm_detail",
+                    "0" => utils::escape_html(&label),
+                    "1" => utils::escape_html(name),
+                    "2" => port,
+                    "3" => hop_ranges(&hops)
+                )
+                .into_owned(),
                 markup: Some(Markup { buttons: rows }),
             },
         )
         .await?;
-
     Ok(HandlerAction::Done)
 }
 
-async fn handle_cfg_del_file(event: &CallbackEvent) -> HandlerResult {
-    let data = event.data.as_str();
-    let parts: Vec<&str> = data.split(':').collect();
-    let filter = parts.get(1).unwrap_or(&"all");
-    let idx: usize = parts.get(2).unwrap_or(&"0").parse().unwrap_or(0);
-
-    let files = if *filter == "all" {
-        ConfigManager::list_all_inbound_files()
-            .await
-            .unwrap_or_default()
-    } else {
-        let proto = match *filter {
-            "reality" => Proto::Vision,
-            "xhttp" => Proto::XHTTP,
-            "kcp" => Proto::Kcp,
-            "hysteria2" => Proto::Hysteria2,
-            _ => Proto::Vision,
-        };
-        ConfigManager::list_inbound_files_by_proto(proto)
-            .await
-            .unwrap_or_default()
-    };
-
-    if let Some(path) = files.get(idx) {
-        let filename = path.split('/').next_back().unwrap_or("Unknown");
-        let rows = vec![
-            vec![InlineButton {
-                text: "⚠️ Confirm Delete".into(),
-                data: format!("cfg_del_confirm:{}:{}", filter, idx),
-            }],
-            vec![InlineButton {
-                text: t!("menu.back").into(),
-                data: format!("cfg_del_select:{}", filter),
-            }],
-        ];
-        event
-            .adapter
-            .edit_message(
-                &event.target,
-                &event.msg_id,
-                MessageContent {
-                    text: t!("xray.del_confirm_msg", "0" => utils::escape_html(filename))
-                        .into_owned(),
-                    markup: Some(Markup { buttons: rows }),
-                },
-            )
-            .await?;
-    } else {
-        event
-            .adapter
-            .answer_callback(
-                &event.target,
-                &event.callback_id,
-                Some(t!("xray.del_not_found").into_owned()),
-            )
-            .await?;
-    }
-
-    Ok(HandlerAction::Done)
-}
-
+/// `xc:{name}`：删的必须是回调里那一份，且它此刻仍在列表里。
 async fn handle_cfg_del_confirm(event: &CallbackEvent) -> HandlerResult {
-    let data = event.data.as_str();
-    let parts: Vec<&str> = data.split(':').collect();
-    let filter = parts.get(1).unwrap_or(&"all");
-    let idx: usize = parts.get(2).unwrap_or(&"0").parse().unwrap_or(0);
-
-    let files = if *filter == "all" {
-        ConfigManager::list_all_inbound_files()
-            .await
-            .unwrap_or_default()
-    } else {
-        let proto = match *filter {
-            "reality" => Proto::Vision,
-            "xhttp" => Proto::XHTTP,
-            "kcp" => Proto::Kcp,
-            "hysteria2" => Proto::Hysteria2,
-            _ => Proto::Vision,
-        };
-        ConfigManager::list_inbound_files_by_proto(proto)
-            .await
-            .unwrap_or_default()
+    let Some(name) = parse_file_callback(event.data.as_str(), "xc:") else {
+        return answer_del_not_found(event).await;
     };
+    let entries = list_entries().await;
+    let Some(entry) = resolve_entry(&entries, name) else {
+        return answer_del_not_found(event).await;
+    };
+    let group = entry.group;
+    let Some(bucket) = group_bucket(entries, group) else {
+        return answer_del_not_found(event).await;
+    };
+    let page = entry_page(&bucket, name);
 
-    if let Err(e) = utils::validate_idx(idx, files.len(), &t!("xray.del_label")) {
-        event
-            .adapter
-            .answer_callback(&event.target, &event.callback_id, Some(format!("❌ {}", e)))
-            .await?;
-        return Ok(HandlerAction::Done);
-    }
-
-    if let Some(path) = files.get(idx) {
-        let _ = ConfigManager::delete_specific_configuration(path).await;
-        event
-            .adapter
-            .answer_callback(
-                &event.target,
-                &event.callback_id,
-                Some(t!("xray.del_success").into_owned()),
-            )
-            .await?;
+    // 走共享原语：hop 段释放与核心 reload 都在里面，自己拼 remove_file 会漏。
+    let deleted = ConfigManager::delete_files_at(&[config_path(name)], None).await;
+    let text = if deleted == 0 {
+        t!("xray.del_nonexist").into_owned()
     } else {
-        event
-            .adapter
-            .answer_callback(
-                &event.target,
-                &event.callback_id,
-                Some(t!("xray.del_nonexist").into_owned()),
-            )
-            .await?;
-    }
+        t!("xray.del_success").into_owned()
+    };
+    event
+        .adapter
+        .answer_callback(&event.target, &event.callback_id, Some(text))
+        .await?;
 
     Ok(HandlerAction::Redirect(format!(
-        "cfg_del_select:{}",
-        filter
+        "xp:{}:{}",
+        group.key(),
+        page
     )))
+}
+
+/// 组级删除的确认页：条数 + 时间跨度，用户才知道删的是哪一段。
+async fn show_group_confirm(
+    event: &CallbackEvent,
+    group: ConfigGroup,
+    batch: &[Entry],
+    exec_data: String,
+) -> HandlerResult {
+    let earliest = config_browser::format_ts(batch.iter().filter_map(|e| e.ts).min());
+    let latest = config_browser::format_ts(batch.iter().filter_map(|e| e.ts).max());
+    let text = format!(
+        "{}\n\n⏱ {} → {}",
+        t!("xray.del_group_confirm",
+            "0" => group_display_name(group),
+            "1" => batch.len().to_string()
+        ),
+        earliest,
+        latest
+    );
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.confirm_delete").into_owned(),
+            data: exec_data,
+        }],
+        vec![InlineButton {
+            text: t!("xray.back_to_group").into_owned(),
+            data: format!("xp:{}:1", group.key()),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text,
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
+async fn handle_cfg_group_n_confirm(event: &CallbackEvent) -> HandlerResult {
+    let Some((group, n)) = parse_group_n(event.data.as_str(), "xn:") else {
+        return answer_del_not_found(event).await;
+    };
+    let Some(bucket) = load_group(group).await else {
+        return answer_del_not_found(event).await;
+    };
+    show_group_confirm(
+        event,
+        group,
+        oldest_entries(&bucket, n),
+        format!("xny:{}:{}", group.key(), n),
+    )
+    .await
+}
+
+async fn handle_cfg_group_n_exec(event: &CallbackEvent) -> HandlerResult {
+    let Some((group, n)) = parse_group_n(event.data.as_str(), "xny:") else {
+        return answer_del_not_found(event).await;
+    };
+    let Some(bucket) = load_group(group).await else {
+        return answer_del_not_found(event).await;
+    };
+    let paths: Vec<PathBuf> = oldest_entries(&bucket, n)
+        .iter()
+        .map(|e| config_path(&e.name))
+        .collect();
+    // 按钮只在整组比一页多时出现，所以删完 N 个组一定还在。
+    answer_group_deleted(event, &paths, format!("xp:{}:1", group.key())).await
+}
+
+async fn handle_cfg_group_all_confirm(event: &CallbackEvent) -> HandlerResult {
+    let Some(group) = parse_group_key(event.data.as_str(), "xg:") else {
+        return answer_del_not_found(event).await;
+    };
+    let Some(bucket) = load_group(group).await else {
+        return answer_del_not_found(event).await;
+    };
+    show_group_confirm(event, group, &bucket, format!("xgy:{}", group.key())).await
+}
+
+async fn handle_cfg_group_all_exec(event: &CallbackEvent) -> HandlerResult {
+    let Some(group) = parse_group_key(event.data.as_str(), "xgy:") else {
+        return answer_del_not_found(event).await;
+    };
+    let Some(bucket) = load_group(group).await else {
+        return answer_del_not_found(event).await;
+    };
+    let paths: Vec<PathBuf> = bucket.iter().map(|e| config_path(&e.name)).collect();
+    // 整组删完就没有组页面可回了，直接回分组屏。
+    answer_group_deleted(event, &paths, "cfg_del_select".to_string()).await
+}
+
+/// 组级删除都走 `delete_files_at`：逐个释放 hop 段，最后 reload 一次。
+async fn answer_group_deleted(
+    event: &CallbackEvent,
+    paths: &[PathBuf],
+    redirect: String,
+) -> HandlerResult {
+    if paths.is_empty() {
+        return answer_del_not_found(event).await;
+    }
+    let deleted = ConfigManager::delete_files_at(paths, None).await;
+    event
+        .adapter
+        .answer_callback(
+            &event.target,
+            &event.callback_id,
+            Some(t!("xray.del_success_group", "0" => deleted.to_string()).into_owned()),
+        )
+        .await?;
+    Ok(HandlerAction::Redirect(redirect))
 }
 
 // ── batch ────────────────────────────────────────────────────────────
@@ -3999,8 +4341,14 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d == "cfg_del_select" || d.starts_with("cfg_del_select:") => {
             handle_cfg_del_select(event).await
         }
-        d if d.starts_with("cfg_del_file:") => handle_cfg_del_file(event).await,
-        d if d.starts_with("cfg_del_confirm:") => handle_cfg_del_confirm(event).await,
+        d if d.starts_with("xd:") => handle_cfg_group_enter(event).await,
+        d if d.starts_with("xp:") => handle_cfg_group_page(event).await,
+        d if d.starts_with("xf:") => handle_cfg_del_file(event).await,
+        d if d.starts_with("xc:") => handle_cfg_del_confirm(event).await,
+        d if d.starts_with("xn:") => handle_cfg_group_n_confirm(event).await,
+        d if d.starts_with("xny:") => handle_cfg_group_n_exec(event).await,
+        d if d.starts_with("xg:") => handle_cfg_group_all_confirm(event).await,
+        d if d.starts_with("xgy:") => handle_cfg_group_all_exec(event).await,
 
         "a_inst_base" | "u_batch_init" => handle_batch_init(event).await,
         d if d.starts_with("u_batch_ip_init:") => handle_batch_ip_init(event).await,
@@ -5709,5 +6057,312 @@ mod tests {
                 "{data} 应被静默忽略"
             );
         }
+    }
+
+    // ── 删除浏览器：分组 → 分页 → 单条（Spec T10/T11）──────────────
+
+    /// 文件名里的批次时间戳基准；文件名一律由它拼出来。
+    const TS_BASE: i64 = 1_758_970_000;
+
+    /// 最坏文件名（Spec §5.3）：54 字节，配 `xf:` / `xc:` 前缀后必须仍 ≤64。
+    fn worst_name() -> String {
+        format!("batch_xray_hysteria2_{TS_BASE}_a1b2c3d4_inbounds.json")
+    }
+
+    fn browser_entry(name: &str, ts: Option<i64>) -> Entry {
+        Entry {
+            name: name.to_string(),
+            group: config_browser::parse_entry(name).0,
+            ts,
+            label: format!("label:{name}"),
+        }
+    }
+
+    fn batch_name(i: i64) -> String {
+        format!("batch_reality_{}_a1b2c3d4_inbounds.json", TS_BASE + i)
+    }
+
+    /// 12 条 Reality：文件名里的 ts 递增，排序后下标 0 最新、下标 9 在第二页。
+    fn reality_entries() -> Vec<Entry> {
+        let mut entries: Vec<Entry> = (0..12)
+            .map(|i| browser_entry(&batch_name(i), Some(TS_BASE + i)))
+            .collect();
+        entries.reverse();
+        entries
+    }
+
+    fn datas(rows: &[Vec<InlineButton>]) -> Vec<&str> {
+        rows.iter()
+            .flat_map(|row| row.iter().map(|b| b.data.as_str()))
+            .collect()
+    }
+
+    /// T10：`xf:` / `xc:` 只接受「恰好一个文件名」。空名、带分隔符、前缀不符
+    /// 一律 None，handler 据此在碰盘之前 return。
+    #[test]
+    fn test_parse_file_callback_rejects_bad_input() {
+        assert_eq!(
+            parse_file_callback("xf:a_inbounds.json", "xf:"),
+            Some("a_inbounds.json")
+        );
+        assert_eq!(parse_file_callback("xf:", "xf:"), None, "空文件名");
+        assert_eq!(
+            parse_file_callback("xf:sub/a_inbounds.json", "xf:"),
+            None,
+            "文件名不含路径分隔符"
+        );
+        assert_eq!(
+            parse_file_callback("xf:a:b_inbounds.json", "xf:"),
+            None,
+            "冒号会打断回调分段"
+        );
+        assert_eq!(
+            parse_file_callback("cfg_del_confirm:0", "xf:"),
+            None,
+            "旧下标回调必须判非法（R3）"
+        );
+        assert_eq!(
+            parse_file_callback("xc:a_inbounds.json", "xf:"),
+            None,
+            "确认前缀不能当成选择前缀"
+        );
+    }
+
+    /// 过期/伪造的分组回调一律 None：组 key 必须能反查，页码从 1 起算。
+    #[test]
+    fn test_parse_group_page_rejects_bad_input() {
+        assert_eq!(
+            parse_group_page("xd:reality"),
+            Some((ConfigGroup::Reality, 1))
+        );
+        assert_eq!(parse_group_page("xp:kcp:3"), Some((ConfigGroup::Kcp, 3)));
+        assert_eq!(parse_group_page("xp:kcp:0"), None, "页码从 1 起算");
+        assert_eq!(parse_group_page("xp:kcp:-1"), None);
+        assert_eq!(parse_group_page("xp:kcp:abc"), None);
+        assert_eq!(parse_group_page("xp:kcp"), None, "缺页码");
+        assert_eq!(parse_group_page("xp:bogus:1"), None, "未知组 key");
+        assert_eq!(parse_group_page("xd:bogus"), None);
+        assert_eq!(parse_group_page("xp:kcp:1:2"), None, "多段页码");
+    }
+
+    /// `xn:` / `xny:` 的数量必须 ≥1：0 条是死按钮，负数/非数字是伪造回调。
+    #[test]
+    fn test_parse_group_n_rejects_bad_input() {
+        assert_eq!(
+            parse_group_n("xn:reality:10", "xn:"),
+            Some((ConfigGroup::Reality, 10))
+        );
+        assert_eq!(
+            parse_group_n("xny:tuic:3", "xny:"),
+            Some((ConfigGroup::Tuic, 3))
+        );
+        assert_eq!(parse_group_n("xn:reality:0", "xn:"), None);
+        assert_eq!(parse_group_n("xn:reality:-3", "xn:"), None);
+        assert_eq!(parse_group_n("xn:reality:", "xn:"), None);
+        assert_eq!(parse_group_n("xn:bogus:3", "xn:"), None);
+        // 确认前缀不能吃下执行回调，否则「确认页」会直接变成删除。
+        assert_eq!(parse_group_n("xny:reality:3", "xn:"), None);
+        assert_eq!(parse_group_n("xn:reality:3", "xny:"), None);
+    }
+
+    /// T10 回归点：回调里的文件名必须能在**当前列表**里精确命中。命不中返回
+    /// None，handler 据此一个文件都不删——这正是旧实现按下标取错文件的病根。
+    #[test]
+    fn test_resolve_entry_requires_exact_current_name() {
+        let entries = vec![browser_entry(&batch_name(0), Some(TS_BASE))];
+        let hit = resolve_entry(&entries, &batch_name(0)).expect("必须命中当前列表里的那一条");
+        assert_eq!(hit.name, batch_name(0));
+
+        let gone = format!("batch_reality_{}_deadbeef_inbounds.json", TS_BASE);
+        assert!(
+            resolve_entry(&entries, &gone).is_none(),
+            "名字不存在 → None（T10）"
+        );
+        assert!(resolve_entry(&entries, "").is_none());
+        assert!(resolve_entry(&[], &batch_name(0)).is_none());
+        assert!(
+            resolve_entry(&entries, &format!("{}.bak", batch_name(0))).is_none(),
+            "整名不同就算不同条，不能删到兄弟文件"
+        );
+    }
+
+    /// 组行文字含组名、条数与该组最新时间；data 是 `xd:{key}`，末行返回删除管理。
+    #[test]
+    fn test_group_rows_show_count_and_latest_time() {
+        let groups = vec![
+            (
+                ConfigGroup::Reality,
+                vec![
+                    browser_entry(&batch_name(0), Some(TS_BASE)),
+                    browser_entry(&batch_name(-1), Some(TS_BASE - 86_400)),
+                ],
+            ),
+            (
+                ConfigGroup::Other,
+                vec![browser_entry("legacy_inbounds.json", None)],
+            ),
+        ];
+        let rows = group_rows(&groups);
+        assert_eq!(rows.len(), 3, "两组 + 返回行");
+        assert_eq!(rows[0][0].data, "xd:reality");
+        assert_eq!(
+            rows[0][0].text,
+            t!(
+                "xray.group_row",
+                "0" => "Reality",
+                "1" => "2".to_string(),
+                "2" => config_browser::format_ts(Some(TS_BASE))
+            )
+            .into_owned()
+        );
+        assert_eq!(rows[1][0].data, "xd:other");
+        assert_eq!(
+            rows[1][0].text,
+            t!("xray.group_row_no_time", "0" => "Other", "1" => "1".to_string()).into_owned(),
+            "整组都没有时间戳时用 no_time 文案"
+        );
+        assert_eq!(rows[2][0].data, "m_del_cfg", "末行返回删除管理");
+    }
+
+    /// 条目行：data 是 `xf:{完整名}`（不是下标），带日期，一页最多 8 条。
+    #[test]
+    fn test_page_rows_use_full_names_and_respect_page_size() {
+        let grouped = config_browser::group_entries(reality_entries());
+        let entries = &grouped[0].1;
+        let paged = config_browser::paginate(entries, 1);
+        assert_eq!(paged.items.len(), config_browser::PAGE_SIZE);
+
+        let rows = page_rows(ConfigGroup::Reality, &paged, entries.len());
+        for (row, entry) in rows.iter().zip(paged.items) {
+            assert_eq!(row.len(), 1, "每条占一行");
+            assert_eq!(row[0].data, format!("xf:{}", entry.name));
+            assert!(
+                row[0].text.contains(&entry.label),
+                "要能认出线路: {}",
+                row[0].text
+            );
+            assert!(
+                row[0].text.contains(&config_browser::format_ts(entry.ts)),
+                "要带日期: {}",
+                row[0].text
+            );
+        }
+
+        let all = datas(&rows);
+        assert!(all.contains(&"xp:reality:2"), "第 1 页有下页: {all:?}");
+        assert!(!all.contains(&"xp:reality:0"), "第 1 页没有上页: {all:?}");
+        assert!(
+            all.contains(&"xn:reality:10"),
+            "12 条 → 提供删最旧 10 个: {all:?}"
+        );
+        assert!(all.contains(&"xg:reality"), "删除本组全部: {all:?}");
+        assert_eq!(
+            all.last().copied(),
+            Some("cfg_del_select:all"),
+            "末行返回分组屏"
+        );
+        for data in all {
+            assert!(data.len() <= 64, "{data} 超出 Telegram 64 字节上限");
+        }
+    }
+
+    /// 末页没有下页按钮；一页装得下的组不提供「删最旧 N 个」（与全部删除重复）。
+    #[test]
+    fn test_page_rows_last_page_has_no_next_and_small_group_has_no_batch() {
+        let grouped = config_browser::group_entries(reality_entries());
+        let entries = &grouped[0].1;
+        let last = config_browser::paginate(entries, 2);
+        let rows = page_rows(ConfigGroup::Reality, &last, entries.len());
+        let all = datas(&rows);
+        assert!(all.contains(&"xp:reality:1"), "末页有上页: {all:?}");
+        assert!(!all.contains(&"xp:reality:3"), "末页没有下页: {all:?}");
+
+        let small = config_browser::paginate(entries, 1);
+        let rows = page_rows(ConfigGroup::Reality, &small, 5);
+        let all = datas(&rows);
+        assert!(
+            !all.iter().any(|d| d.starts_with("xn:")),
+            "5 条的组不该出现「删最旧 10 个」: {all:?}"
+        );
+        assert!(all.contains(&"xg:reality"));
+    }
+
+    /// T11：`xn:` 选出的必须是 ts 最小的 N 个；旧名文件（ts=None）排最后，也最先被删。
+    #[test]
+    fn test_oldest_entries_are_the_smallest_ts() {
+        let legacy = "batch_reality_inbounds.json";
+        let mut entries: Vec<Entry> = (0..3)
+            .map(|i| browser_entry(&batch_name(i), Some(TS_BASE + i)))
+            .collect();
+        entries.push(browser_entry(legacy, None));
+
+        let grouped = config_browser::group_entries(entries);
+        let entries = &grouped[0].1;
+        let oldest: Vec<&str> = oldest_entries(entries, 2)
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            oldest,
+            vec![batch_name(0).as_str(), legacy],
+            "ts 最小 + 无时间戳的旧文件优先"
+        );
+        assert_eq!(
+            oldest_entries(entries, 99).len(),
+            entries.len(),
+            "N 超过总数不能 panic"
+        );
+        assert!(oldest_entries(entries, 0).is_empty());
+    }
+
+    /// 确认页要能回到原页码：按组内排序位置换算，找不到就回第 1 页。
+    #[test]
+    fn test_entry_page_maps_position_to_page() {
+        let grouped = config_browser::group_entries(reality_entries());
+        let entries = &grouped[0].1;
+        assert_eq!(entry_page(entries, &entries[0].name), 1);
+        assert_eq!(
+            entry_page(entries, &entries[config_browser::PAGE_SIZE].name),
+            2
+        );
+        assert_eq!(entry_page(entries, "missing_inbounds.json"), 1);
+    }
+
+    /// 确认页的跳跃段文案：没有 hop 段显示「—」，否则是主端口 + 99。
+    #[test]
+    fn test_hop_ranges_text() {
+        assert_eq!(hop_ranges(&[]), "—");
+        assert_eq!(hop_ranges(&[10000]), "10000–10099");
+        assert_eq!(hop_ranges(&[10000, 20000]), "10000–10099, 20000–20099");
+    }
+
+    /// Spec §8 T1：最坏文件名下所有新回调都必须 ≤64 字节。
+    #[test]
+    fn test_delete_browser_callbacks_fit_64_bytes() {
+        let worst = worst_name();
+        assert_eq!(worst.len(), 54, "预算表基准");
+        for data in [
+            format!("xf:{worst}"),
+            format!("xc:{worst}"),
+            "xd:xray_hysteria2".to_string(),
+            "xp:xray_hysteria2:99".to_string(),
+            "xn:xray_hysteria2:500".to_string(),
+            "xny:xray_hysteria2:500".to_string(),
+            "xg:xray_hysteria2".to_string(),
+            "xgy:xray_hysteria2".to_string(),
+        ] {
+            assert!(data.len() <= 64, "{data} 共 {} 字节", data.len());
+        }
+    }
+
+    /// 拼路径永远落在配置目录里：回调名不可能把删除引到别处。
+    #[test]
+    fn test_config_path_stays_inside_the_config_dir() {
+        let path = config_path(&batch_name(0));
+        assert_eq!(
+            path,
+            std::path::Path::new(crate::core::paths::xray::CONF_DIR).join(batch_name(0))
+        );
+        assert!(path.starts_with(crate::core::paths::xray::CONF_DIR));
     }
 }
