@@ -176,8 +176,8 @@ do_restart() {
         info "$SERVICE 重启后 30 秒内未 active"
         return 1
     fi
-    # 等启动时的防火墙同步跑完，避免读到中间态
-    sleep 3
+    # 等启动时的防火墙同步跑完，避免读到中间态（真机实测约 1s，留足余量）
+    sleep 6
     return 0
 }
 
@@ -226,11 +226,11 @@ run_smoke() {
 
 add_test_ports() {
     local spec
+    # 只加 runtime 规则：不需要 reload，也不会在脚本被杀后留下永久测试端口。
+    # 应用清理时 FirewallDClient 会同时尝试 runtime 与 permanent，足够覆盖。
     for spec in "${TEST_PORT}/tcp" "${TEST_PORT}/udp" "$RANGE_SPEC"; do
-        firewall-cmd --permanent --add-port="$spec" >/dev/null 2>&1 || true
         firewall-cmd --add-port="$spec" >/dev/null 2>&1 || true
     done
-    firewall-cmd --reload >/dev/null 2>&1 || true
     TEST_PORTS_ADDED=1
 }
 
