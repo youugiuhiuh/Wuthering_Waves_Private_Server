@@ -300,19 +300,22 @@ impl ConfigManager {
     }
 
     pub async fn list_inbound_files_by_proto(proto: Proto) -> Result<Vec<String>> {
-        let all = Self::list_all_inbound_files().await?;
+        Ok(Self::list_inbound_files_by_proto_in(Path::new(xray::CONF_DIR), proto).await)
+    }
+
+    /// 目录版：按批次文件名前缀过滤（`starts_with`，不解析文件名其余部分）。
+    ///
+    /// 抽出来是为了让文件名兼容性（旧名 / 带时间戳名）能用临时目录测试。
+    pub(crate) async fn list_inbound_files_by_proto_in(dir: &Path, proto: Proto) -> Vec<String> {
         let prefix = Self::batch_file_prefix(proto);
-        let filtered: Vec<String> = all
+        Self::list_inbound_files_in(dir)
+            .await
             .into_iter()
-            .filter(|p| {
-                if let Some(name) = p.split('/').next_back() {
-                    name.starts_with(prefix)
-                } else {
-                    false
-                }
+            .filter(|p| match p.rsplit('/').next() {
+                Some(name) => name.starts_with(prefix),
+                None => false,
             })
-            .collect();
-        Ok(filtered)
+            .collect()
     }
 
     pub(crate) async fn generate_wwps_uuid() -> Result<String> {
@@ -385,9 +388,24 @@ impl ConfigManager {
 
     pub async fn generate_secure_batch_filename(proto: Proto) -> Result<String> {
         let uuid = Self::generate_wwps_uuid().await?;
-        let uuid_short = Self::uuid_short_prefix(&uuid);
-        let prefix = Self::batch_file_prefix(proto);
-        Ok(format!("{}_{}_inbounds.json", prefix, uuid_short))
+        Ok(Self::batch_filename(
+            proto,
+            chrono::Utc::now().timestamp(),
+            &Self::uuid_short_prefix(&uuid),
+        ))
+    }
+
+    /// `batch_{proto}_{ts}_{uuid_short}_inbounds.json`。
+    ///
+    /// `ts`（Unix 秒）让字典序 = 时间序：mtime 只是「最后一次重新生成时间」，
+    /// 批量重跑会刷新它，不能用来表示批次先后。
+    pub(crate) fn batch_filename(proto: Proto, ts: i64, uuid_short: &str) -> String {
+        format!(
+            "{}_{}_{}_inbounds.json",
+            Self::batch_file_prefix(proto),
+            ts,
+            uuid_short
+        )
     }
 
     pub(crate) fn uuid_short_prefix(uuid: &str) -> String {
@@ -3032,6 +3050,49 @@ mod tests {
         let p = Proto::Hysteria2;
         let q = p; // Copy, not move
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn generate_secure_batch_filename_carries_batch_timestamp() {
+        use crate::core::xray::Proto;
+        // generate_secure_batch_filename shells out to wwps-core for the uuid;
+        // batch_filename is the pure core it delegates to.
+        let name = ConfigManager::batch_filename(Proto::Vision, 1_758_970_000, "a1b2c3d4");
+        assert_eq!(name, "batch_reality_1758970000_a1b2c3d4_inbounds.json");
+        // Unix seconds are fixed-width, so lexicographic order is time order.
+        assert!(ConfigManager::batch_filename(Proto::Vision, 1_758_970_001, "a1b2c3d4") > name);
+    }
+
+    #[tokio::test]
+    async fn list_inbound_files_by_proto_matches_timestamped_and_legacy_names() {
+        use crate::core::xray::Proto;
+        let dir = tempfile::tempdir().unwrap();
+        let new_name = ConfigManager::batch_filename(Proto::Vision, 1_758_970_000, "a1b2c3d4");
+        let legacy_name = "batch_reality_a1b2_inbounds.json";
+        for name in [
+            new_name.as_str(),
+            legacy_name,
+            "batch_xhttp_1758970000_ff_inbounds.json",
+        ] {
+            fs::write(dir.path().join(name), "{}").await.unwrap();
+        }
+        // `00_` base config must never be listed, whatever its prefix.
+        fs::write(dir.path().join("00_base.json"), "{}")
+            .await
+            .unwrap();
+
+        let files = ConfigManager::list_inbound_files_by_proto_in(dir.path(), Proto::Vision).await;
+        let mut names: Vec<&str> = files
+            .iter()
+            .map(|p| p.rsplit('/').next().unwrap_or(p))
+            .collect();
+        names.sort_unstable();
+
+        assert_eq!(
+            names,
+            vec![new_name.as_str(), legacy_name],
+            "时间戳文件名与旧文件名都必须命中，且不混入其他 proto"
+        );
     }
 
     #[test]
