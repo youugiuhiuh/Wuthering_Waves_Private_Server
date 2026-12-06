@@ -460,9 +460,33 @@ impl Doctor {
     }
 }
 
-pub async fn run_doctor(json: bool) -> Result<()> {
+/// PQ seed 权限位（低 9 位）；文件不存在或读元数据失败返回 None。
+fn pq_seed_mode() -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(aegis::core::paths::xray::PQ_SEED_PATH)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o777)
+}
+
+pub async fn run_doctor(json: bool, fix: bool) -> Result<()> {
     let (report, health) = gather().await;
     let mut doctor = Doctor::default();
+
+    match pq_seed_mode() {
+        None => doctor.warn("reality_pq.seed", "文件不存在"),
+        Some(mode) if mode & 0o077 == 0 => doctor.ok("reality_pq.seed", format!("权限 {mode:o}")),
+        Some(mode) if fix => match crate::bootstrap::tighten_pq_seed_permissions(Path::new(
+            aegis::core::paths::xray::PQ_SEED_PATH,
+        )) {
+            Ok(true) => doctor.ok("reality_pq.seed", format!("权限 {mode:o} → 0600 (fixed)")),
+            Ok(false) => doctor.ok("reality_pq.seed", format!("权限 {mode:o}")),
+            Err(e) => doctor.warn("reality_pq.seed", format!("权限 {mode:o} 修复失败: {e}")),
+        },
+        Some(mode) => doctor.warn(
+            "reality_pq.seed",
+            format!("权限 {mode:o}，应为 0600；可用 --doctor --fix 修复"),
+        ),
+    }
 
     for name in SERVICES {
         let service = &report.services[name];

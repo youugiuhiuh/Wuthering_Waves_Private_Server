@@ -180,6 +180,42 @@ pub fn set_simplex_code_verified(config_dir: &Path, contact_id: Option<i64>) -> 
     Ok(())
 }
 
+/// 以显式权限写入文件（create 时生效，并对已存在文件补一次 chmod）。
+fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(path)?;
+    f.set_permissions(fs::Permissions::from_mode(mode))?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// 收紧 `reality_pq.seed` 权限到 0600。
+///
+/// 返回 Ok(true) 表示确实做了修复，Ok(false) 表示文件不存在或已是 0600。
+pub fn tighten_pq_seed_permissions(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("读取 {} 权限失败", path.display())),
+    };
+    if meta.permissions().mode() & 0o077 == 0 {
+        return Ok(false);
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("设置 {} 权限失败", path.display()))?;
+    Ok(true)
+}
+
 /// 同步执行 wwps-core/xray，解析 Seed/Verify 并写入文件。供 setup 时调用（无 tokio）。
 pub fn generate_reality_pq_keys_sync() -> Result<()> {
     let output = Command::new(BIN)
@@ -210,8 +246,10 @@ pub fn generate_reality_pq_keys_sync() -> Result<()> {
     if !dir.exists() {
         fs::create_dir_all(&dir).context("创建 /etc/wwps 失败")?;
     }
-    fs::write(PQ_SEED_PATH, seed.as_bytes()).context("写入 reality_pq.seed 失败")?;
-    fs::write(PQ_PUB_PATH, verify.as_bytes()).context("写入 reality_pq.pub 失败")?;
+    write_file_with_mode(Path::new(PQ_SEED_PATH), seed.as_bytes(), 0o600)
+        .context("写入 reality_pq.seed 失败")?;
+    write_file_with_mode(Path::new(PQ_PUB_PATH), verify.as_bytes(), 0o644)
+        .context("写入 reality_pq.pub 失败")?;
     Ok(())
 }
 
@@ -296,18 +334,11 @@ pub async fn run_setup(
         simplex_port,
         simplex_admin_id,
     };
-    fs::write(
-        config_dir.join(CONFIG_FILE),
-        serde_json::to_vec(&encrypted_config)?,
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(
-            config_dir.join(CONFIG_FILE),
-            fs::Permissions::from_mode(0o600),
-        )?;
-    }
+    let config_path = config_dir.join(CONFIG_FILE);
+    let new_data = serde_json::to_vec(&encrypted_config)?;
+    let tmp_path = config_path.with_extension("enc.tmp");
+    write_file_with_mode(&tmp_path, &new_data, 0o600)?;
+    fs::rename(&tmp_path, &config_path).context("rename config.enc 失败")?;
     // 管理初始化时同步 PQ 公钥到默认路径（若通过环境变量提供且尚未写入）。
     sync_reality_pq_pub_on_setup();
     println!("✅ Setup completed successfully.");
@@ -923,6 +954,26 @@ mod config_tests {
         let settings: BotSettings = serde_json::from_str(&raw).unwrap();
         assert_eq!(settings.session_timeout_secs, 123);
         assert_eq!(settings.simplex_code_verified_for, Some(9));
+    }
+
+    #[test]
+    fn tighten_pq_seed_permissions_fixes_0644_only_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let seed = dir.path().join("reality_pq.seed");
+        fs::write(&seed, b"seed").unwrap();
+        fs::set_permissions(&seed, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(tighten_pq_seed_permissions(&seed).unwrap());
+        let mode = fs::metadata(&seed).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!tighten_pq_seed_permissions(&seed).unwrap());
+    }
+
+    #[test]
+    fn tighten_pq_seed_permissions_missing_file_is_noop() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(!tighten_pq_seed_permissions(&dir.path().join("absent")).unwrap());
     }
 
     #[test]

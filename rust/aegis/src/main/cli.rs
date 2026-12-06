@@ -4,7 +4,10 @@ use anyhow::{Context, Result};
 use crate::bootstrap::{config_dir, run_setup, run_setup_from_stdin, set_simplex_admin_id};
 
 pub enum CliMode {
-    Stdout(String),
+    /// `-v/--version`，唯一不需要 root 的 CLI 模式。
+    Version,
+    /// `--generate-totp-secret`，输出密钥，需要 root。
+    PrintSecret(String),
     Setup {
         token: Option<String>,
         admin_id: Option<String>,
@@ -27,6 +30,7 @@ pub enum CliMode {
     /// 只读观测：健康检查（critical>0 时退出码 1）。
     Doctor {
         json: bool,
+        fix: bool,
     },
     /// 只读观测：端口一览。
     Ports,
@@ -62,11 +66,8 @@ pub fn try_cli_mode(args: &[String]) -> Option<CliMode> {
         return None;
     }
     match args[1].as_str() {
-        "--generate-totp-secret" => Some(CliMode::Stdout(TotpManager::generate_new_secret())),
-        "-v" | "--version" => Some(CliMode::Stdout(format!(
-            "aegis {}",
-            env!("CARGO_PKG_VERSION")
-        ))),
+        "--generate-totp-secret" => Some(CliMode::PrintSecret(TotpManager::generate_new_secret())),
+        "-v" | "--version" => Some(CliMode::Version),
         "--setup" => Some(CliMode::Setup {
             token: args.get(2).cloned(),
             admin_id: args.get(3).cloned(),
@@ -83,6 +84,7 @@ pub fn try_cli_mode(args: &[String]) -> Option<CliMode> {
         }),
         "--doctor" => Some(CliMode::Doctor {
             json: has_modifier(args, "--json"),
+            fix: has_modifier(args, "--fix"),
         }),
         "--ports" => Some(CliMode::Ports),
         "--certs" => Some(CliMode::Certs),
@@ -100,10 +102,27 @@ pub fn try_cli_mode(args: &[String]) -> Option<CliMode> {
     }
 }
 
+/// 统一 root 门禁：`-v/--version` 之外的所有 CLI 模式都要求 euid 0。
+pub fn require_root(euid: u32) -> Result<()> {
+    if euid == 0 {
+        Ok(())
+    } else {
+        anyhow::bail!("需要 root 权限（当前 euid={euid}），请用 sudo 重新执行")
+    }
+}
+
 pub async fn execute_cli_mode(mode: CliMode) -> Result<()> {
+    if !matches!(mode, CliMode::Version) {
+        // SAFETY: geteuid 无参数、无副作用，只读取调用进程的 euid。
+        require_root(unsafe { libc::geteuid() })?;
+    }
     match mode {
-        CliMode::Stdout(msg) => {
-            println!("{msg}");
+        CliMode::Version => {
+            println!("aegis {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        CliMode::PrintSecret(secret) => {
+            println!("{secret}");
             Ok(())
         }
         CliMode::Setup {
@@ -161,7 +180,7 @@ pub async fn execute_cli_mode(mode: CliMode) -> Result<()> {
             Ok(())
         }
         CliMode::Status { json } => crate::main::cli_ops::run_status(json).await,
-        CliMode::Doctor { json } => crate::main::cli_ops::run_doctor(json).await,
+        CliMode::Doctor { json, fix } => crate::main::cli_ops::run_doctor(json, fix).await,
         CliMode::Ports => crate::main::cli_ops::run_ports().await,
         CliMode::Certs => crate::main::cli_ops::run_certs().await,
         CliMode::Ledger => crate::main::cli_ops::run_ledger().await,
@@ -171,7 +190,7 @@ pub async fn execute_cli_mode(mode: CliMode) -> Result<()> {
              --generate-totp-secret | --version | --setup <token> <admin_id> <totp_secret> | \
              --setup-stdin | --set-simplex-admin <contactId> | --list-contact-requests | \
              --approve-contact <contactRequestId> | --reject-contact <contactRequestId> | \
-             --status [--json] | --doctor [--json] | --ports | --certs | --ledger | \
+             --status [--json] | --doctor [--json] [--fix] | --ports | --certs | --ledger | \
              --sync-firewall [--apply]"
         )),
     }
@@ -288,11 +307,55 @@ mod tests {
     fn recognises_doctor_with_and_without_json() {
         assert!(matches!(
             try_cli_mode(&args(&["aegis", "--doctor"])),
-            Some(CliMode::Doctor { json: false })
+            Some(CliMode::Doctor {
+                json: false,
+                fix: false
+            })
         ));
         assert!(matches!(
             try_cli_mode(&args(&["aegis", "--doctor", "--json"])),
-            Some(CliMode::Doctor { json: true })
+            Some(CliMode::Doctor {
+                json: true,
+                fix: false
+            })
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--doctor", "--fix"])),
+            Some(CliMode::Doctor {
+                json: false,
+                fix: true
+            })
+        ));
+    }
+
+    #[test]
+    fn require_root_accepts_euid_zero() {
+        assert!(require_root(0).is_ok());
+    }
+
+    #[test]
+    fn require_root_rejects_non_root() {
+        let err = require_root(1000).unwrap_err().to_string();
+        assert!(err.contains("root"), "{err}");
+    }
+
+    #[test]
+    fn version_needs_no_secret_and_no_root_variant() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--version"])),
+            Some(CliMode::Version)
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "-v"])),
+            Some(CliMode::Version)
+        ));
+    }
+
+    #[test]
+    fn generate_totp_secret_maps_to_print_secret() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--generate-totp-secret"])),
+            Some(CliMode::PrintSecret(ref s)) if !s.is_empty()
         ));
     }
 
