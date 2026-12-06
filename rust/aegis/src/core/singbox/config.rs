@@ -49,7 +49,7 @@ impl SingBoxConfigManager {
         Ok(ports)
     }
 
-    fn extract_ports_recursive(
+    pub(crate) fn extract_ports_recursive(
         value: &serde_json::Value,
         ports: &mut std::collections::HashSet<u16>,
     ) {
@@ -84,7 +84,9 @@ impl SingBoxConfigManager {
     /// `batch_hy2_*.json`（`hy2` 而非 `hysteria`），旧代码用 `file.contains("hysteria2")`
     /// 判断会漏掉它们，导致删除时规则/端口从不清理。同时提取**全部** inbound 的主端口——
     /// 一个批量文件含 count 个 inbound，旧代码只取 `inbounds[0]` 会漏释放 count-1 个范围。
-    async fn extract_hysteria2_ports_from_config(path: &str) -> Result<Vec<u16>> {
+    ///
+    /// `pub(crate)`：删除确认页要先把将释放的 hop 段摊给用户看（`shared/handlers/singbox.rs`）。
+    pub(crate) async fn extract_hysteria2_ports_from_config(path: &str) -> Result<Vec<u16>> {
         let content = fs::read_to_string(path).await?;
         let json: Value = serde_json::from_str(&content)?;
 
