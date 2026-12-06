@@ -1,6 +1,7 @@
 use crate::core::paths::{singbox, xray};
 use crate::core::security::firewall_scanner::FirewallScanner;
 use anyhow::{Context, Result};
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,12 @@ const XRAY_PORT_MAX: u16 = 60000;
 const HOP_SIZE: u16 = 100;
 
 const WWPS_BOX_CONF_DIR: &str = "/etc/wwps/wwps-box/conf";
+
+/// 串行化分配文件的读-改-写，避免并发分配得到同一主端口或互相覆盖。
+///
+/// 注意：`reclaim_orphaned_xray_ranges*` 内部调用 `release_*_at`，本身不得再持锁，
+/// 否则会自锁。
+static PORT_ALLOC_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
 /// Protocol tag for Xray Hysteria2 hop ranges in `.port_alloc`.
 ///
@@ -191,6 +198,7 @@ impl PortAllocator {
 
     /// 同 [`allocate_hysteria2`]，但使用指定的分配文件路径。
     pub async fn allocate_hysteria2_at(path: &Path) -> Result<(u16, (u16, u16))> {
+        let _guard = PORT_ALLOC_LOCK.lock().await;
         let occupied = Self::scan_all_occupied_ports(path).await?;
         let main_port = Self::find_consecutive_range(&occupied, HOP_SIZE)?;
         let hop_end = main_port + 99;
@@ -229,6 +237,7 @@ impl PortAllocator {
 
     /// 同 [`release_hysteria2_range`]，但使用指定的分配文件路径。
     pub async fn release_hysteria2_range_at(path: &Path, main_port: u16) -> Result<()> {
+        let _guard = PORT_ALLOC_LOCK.lock().await;
         let mut data = load_port_alloc_at(path).await.unwrap_or_default();
         let before = data.locked_ranges.len();
         data.locked_ranges
@@ -271,6 +280,7 @@ impl PortAllocator {
     /// Uses the same scan as the sing-box variant, so it avoids ports held by
     /// BOTH cores (config dirs and every locked range, whatever its tag).
     pub async fn allocate_xray_hysteria2_at(path: &Path) -> Result<(u16, (u16, u16))> {
+        let _guard = PORT_ALLOC_LOCK.lock().await;
         let occupied = Self::scan_all_occupied_ports(path).await?;
         let main_port = Self::find_consecutive_range(&occupied, HOP_SIZE)?;
         let hop_end = main_port + 99;
@@ -312,6 +322,7 @@ impl PortAllocator {
     /// Retains on BOTH the tag and the start port: a sing-box range that happens
     /// to share the port number must survive.
     pub async fn release_xray_hysteria2_range_at(path: &Path, main_port: u16) -> Result<()> {
+        let _guard = PORT_ALLOC_LOCK.lock().await;
         let mut data = load_port_alloc_at(path).await.unwrap_or_default();
         let before = data.locked_ranges.len();
         data.locked_ranges
@@ -666,6 +677,70 @@ mod tests {
         let after: PortAllocData =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(after.locked_ranges.is_empty());
+    }
+
+    /// 并发分配必须互不重复。没有进程内锁时，多个任务会在 scan/load/save
+    /// 的 await 点交错，读到同一份旧数据并各自写入同一主端口。
+    #[tokio::test]
+    async fn test_concurrent_allocate_gives_distinct_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".port_alloc");
+
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let p = path.clone();
+            set.spawn(async move { PortAllocator::allocate_hysteria2_at(&p).await });
+        }
+
+        let mut mains = Vec::new();
+        while let Some(res) = set.join_next().await {
+            mains.push(res.unwrap().unwrap().0);
+        }
+
+        mains.sort_unstable();
+        mains.dedup();
+        assert_eq!(mains.len(), 8, "并发分配得到重复的主端口: {mains:?}");
+    }
+
+    /// allocate 与 release 并发时，读-改-写不得互相覆盖：文件必须是合法 JSON，
+    /// 且条目总数与并发前一致、已分配的端口不丢失、无重复。
+    ///
+    /// 不断言“已释放端口不复活”——并发下 allocate 可以合法地复用刚释放的最低端口。
+    #[tokio::test]
+    async fn test_concurrent_allocate_and_release_keeps_port_alloc_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".port_alloc");
+
+        let mut seeded = Vec::new();
+        for _ in 0..3 {
+            seeded.push(PortAllocator::allocate_hysteria2_at(&path).await.unwrap().0);
+        }
+
+        let (released, allocated_a, allocated_b) = tokio::join!(
+            PortAllocator::release_hysteria2_range_at(&path, seeded[0]),
+            PortAllocator::allocate_hysteria2_at(&path),
+            PortAllocator::allocate_hysteria2_at(&path),
+        );
+        released.unwrap();
+        let allocated_a = allocated_a.unwrap().0;
+        let allocated_b = allocated_b.unwrap().0;
+
+        let data = load_port_alloc_at(&path)
+            .await
+            .expect("并发读-改-写后分配文件必须是合法 JSON");
+        let mut starts: Vec<u16> = data.locked_ranges.iter().map(|r| r.start).collect();
+        starts.sort_unstable();
+
+        // 任意串行化顺序的合法结果：两个未释放的种子 + 两次分配结果
+        // （分配可能复用刚释放的 interim 端口，故不能断言它消失）。
+        let mut expected = vec![seeded[1], seeded[2], allocated_a, allocated_b];
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(starts, expected, "并发读-改-写丢条目或产生重复");
+        assert!(
+            data.locked_ranges.iter().all(|r| r.protocol == "hysteria2"),
+            "并发写入混入了其他协议的条目"
+        );
     }
 
     #[tokio::test]
