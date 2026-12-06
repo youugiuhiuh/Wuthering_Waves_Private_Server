@@ -26,33 +26,64 @@ fn truncate_output(s: &str, max_len: usize) -> String {
     }
 }
 
-/// Whether `port` can be bound for TCP right now.
+/// Probe both address families, dropping each socket before the next bind.
 ///
-/// shortcut: one bind attempt, no retry loop — retrying while other probes hold
-/// the port would stall port allocation. Upgrade if spurious bind errors appear.
-fn tcp_port_available(port: u16) -> bool {
-    match std::net::TcpListener::bind(("0.0.0.0", port)) {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
-        Err(e) => {
-            log::warn!("TCP 端口 {} 探测失败，视为可用: {}", port, e);
-            true
+/// `AddrInUse` on either family means the port is taken (e.g. `listen [::]:443`).
+/// `AddrNotAvailable`/`Unsupported` means that family has no stack here, so it
+/// imposes no constraint. Any other error is logged and treated as available.
+///
+/// shortcut: fail-open on unexpected errors (EACCES/EMFILE/…) means every port
+/// can look available and the real failure only shows when the service starts.
+/// Keep it so bind glitches don't block port allocation; upgrade if that is hit.
+fn port_available<T, F>(port: u16, bind: F) -> bool
+where
+    F: Fn(std::net::SocketAddr) -> std::io::Result<T>,
+{
+    let addrs = [
+        (
+            std::net::IpAddr::from(std::net::Ipv4Addr::UNSPECIFIED),
+            "IPv4",
+        ),
+        (
+            std::net::IpAddr::from(std::net::Ipv6Addr::UNSPECIFIED),
+            "IPv6",
+        ),
+    ];
+    addrs.iter().all(|(ip, family)| {
+        let addr = std::net::SocketAddr::new(*ip, port);
+        match bind(addr) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                true
+            }
+            Err(e) => {
+                log::warn!("{} 端口 {} 探测失败，视为可用: {}", family, port, e);
+                true
+            }
         }
-    }
+    })
 }
 
-/// Whether `port` can be bound for UDP right now.
+/// Whether `port` can be bound for TCP on both IPv4 and IPv6 right now.
 ///
-/// shortcut: one bind attempt, no retry loop — same rationale as TCP.
+/// shortcut: one bind attempt per family, no retry loop — retrying while other
+/// probes hold the port would stall port allocation. Upgrade if spurious bind
+/// errors appear.
+fn tcp_port_available(port: u16) -> bool {
+    port_available(port, std::net::TcpListener::bind)
+}
+
+/// Whether `port` can be bound for UDP on both IPv4 and IPv6 right now.
+///
+/// shortcut: one bind attempt per family, no retry loop — same rationale as TCP.
 fn udp_port_available(port: u16) -> bool {
-    match std::net::UdpSocket::bind(("0.0.0.0", port)) {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
-        Err(e) => {
-            log::warn!("UDP 端口 {} 探测失败，视为可用: {}", port, e);
-            true
-        }
-    }
+    port_available(port, std::net::UdpSocket::bind)
 }
 
 async fn run_apt_stage<F>(
@@ -1371,12 +1402,30 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_probe_ignores_udp_listener() {
-        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
-        let port = socket.local_addr().unwrap().port();
+        // Reserve a TCP port first and release it, so the UDP bind below can't
+        // land on a port another TCP listener already holds.
+        let tcp = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        drop(tcp);
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
 
         assert!(
             MaintenanceManager::is_tcp_port_available(port).await,
             "仅 UDP 监听不应阻塞 TCP 探测"
+        );
+        drop(socket);
+    }
+
+    #[tokio::test]
+    async fn ipv6_listener_makes_tcp_port_unavailable() {
+        let Ok(listener) = std::net::TcpListener::bind("[::]:0") else {
+            return; // no IPv6 stack in this environment
+        };
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(
+            !MaintenanceManager::is_tcp_port_available(port).await,
+            "IPv6 监听也应让 TCP 探测报告不可用"
         );
     }
 
