@@ -20,6 +20,24 @@ pub enum CliMode {
     ApproveContact(Option<String>),
     /// 拒绝请求（对请求方静默）。
     RejectContact(Option<String>),
+    /// 只读观测：整体状态。
+    Status {
+        json: bool,
+    },
+    /// 只读观测：健康检查（critical>0 时退出码 1）。
+    Doctor {
+        json: bool,
+    },
+    /// 只读观测：端口一览。
+    Ports,
+    /// 只读观测：证书一览。
+    Certs,
+    /// 只读观测：防火墙账本。
+    Ledger,
+    /// 清理账本中已无配置支撑的防火墙规则。默认 dry-run。
+    SyncFirewall {
+        apply: bool,
+    },
     /// `args[1]` 是无法识别的 `-`/`--` 参数。
     ///
     /// 绝不放行：aegis 已作为 systemd 服务运行时，静默回落到正常启动会起第二个实例、
@@ -32,6 +50,11 @@ pub fn parse_contact_id(raw: &str) -> Result<i64> {
     raw.trim()
         .parse::<i64>()
         .map_err(|e| anyhow::anyhow!("contactId 必须是整数，收到 {raw:?}: {e}"))
+}
+
+/// 修饰参数只对 args[1] 的命令生效，不能单独出现。
+fn has_modifier(args: &[String], flag: &str) -> bool {
+    args.iter().skip(2).any(|arg| arg == flag)
 }
 
 pub fn try_cli_mode(args: &[String]) -> Option<CliMode> {
@@ -55,6 +78,18 @@ pub fn try_cli_mode(args: &[String]) -> Option<CliMode> {
         "--list-contact-requests" => Some(CliMode::ListContactRequests),
         "--approve-contact" => Some(CliMode::ApproveContact(args.get(2).cloned())),
         "--reject-contact" => Some(CliMode::RejectContact(args.get(2).cloned())),
+        "--status" => Some(CliMode::Status {
+            json: has_modifier(args, "--json"),
+        }),
+        "--doctor" => Some(CliMode::Doctor {
+            json: has_modifier(args, "--json"),
+        }),
+        "--ports" => Some(CliMode::Ports),
+        "--certs" => Some(CliMode::Certs),
+        "--ledger" => Some(CliMode::Ledger),
+        "--sync-firewall" => Some(CliMode::SyncFirewall {
+            apply: has_modifier(args, "--apply"),
+        }),
         // 合法但不走 CLI 模式的平台 flag：必须返回 None，让 main.rs 的
         // resolve_platform_selection 处理（其中 --discord 有专门的迁移指引报错）。
         "--simplex" | "--tg-simplex" | "--matrix" | "--all" | "--tg-only" | "--discord" => None,
@@ -125,11 +160,19 @@ pub async fn execute_cli_mode(mode: CliMode) -> Result<()> {
             println!("已拒绝联系人请求 contactRequestId={id}");
             Ok(())
         }
+        CliMode::Status { json } => crate::main::cli_ops::run_status(json).await,
+        CliMode::Doctor { json } => crate::main::cli_ops::run_doctor(json).await,
+        CliMode::Ports => crate::main::cli_ops::run_ports().await,
+        CliMode::Certs => crate::main::cli_ops::run_certs().await,
+        CliMode::Ledger => crate::main::cli_ops::run_ledger().await,
+        CliMode::SyncFirewall { apply } => crate::main::cli_ops::run_sync_firewall(apply).await,
         CliMode::Unknown(flag) => Err(anyhow::anyhow!(
             "未知参数 {flag:?}。可用参数: --simplex | --tg-simplex | --matrix | --all | --tg-only | \
              --generate-totp-secret | --version | --setup <token> <admin_id> <totp_secret> | \
              --setup-stdin | --set-simplex-admin <contactId> | --list-contact-requests | \
-             --approve-contact <contactRequestId> | --reject-contact <contactRequestId>"
+             --approve-contact <contactRequestId> | --reject-contact <contactRequestId> | \
+             --status [--json] | --doctor [--json] | --ports | --certs | --ledger | \
+             --sync-firewall [--apply]"
         )),
     }
 }
@@ -227,6 +270,71 @@ mod tests {
                 "{arg} 必须返回 None"
             );
         }
+    }
+
+    #[test]
+    fn recognises_status_with_and_without_json() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--status"])),
+            Some(CliMode::Status { json: false })
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--status", "--json"])),
+            Some(CliMode::Status { json: true })
+        ));
+    }
+
+    #[test]
+    fn recognises_doctor_with_and_without_json() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--doctor"])),
+            Some(CliMode::Doctor { json: false })
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--doctor", "--json"])),
+            Some(CliMode::Doctor { json: true })
+        ));
+    }
+
+    #[test]
+    fn recognises_ports_certs_and_ledger() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--ports"])),
+            Some(CliMode::Ports)
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--certs"])),
+            Some(CliMode::Certs)
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--ledger"])),
+            Some(CliMode::Ledger)
+        ));
+    }
+
+    #[test]
+    fn recognises_sync_firewall_dry_run_and_apply() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--sync-firewall"])),
+            Some(CliMode::SyncFirewall { apply: false })
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--sync-firewall", "--apply"])),
+            Some(CliMode::SyncFirewall { apply: true })
+        ));
+    }
+
+    /// 修饰参数不能脱离所属命令单独生效。
+    #[test]
+    fn modifier_flags_alone_are_unknown() {
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--json"])),
+            Some(CliMode::Unknown(ref f)) if f == "--json"
+        ));
+        assert!(matches!(
+            try_cli_mode(&args(&["aegis", "--apply"])),
+            Some(CliMode::Unknown(ref f)) if f == "--apply"
+        ));
     }
 
     /// `--setup` 的 args[2..] 是定位参数，可能是任意字符串（例如以 `--` 开头的 token）；
