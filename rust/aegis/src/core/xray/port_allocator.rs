@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
-const PORT_ALLOC_FILE: &str = "/etc/wwps/.port_alloc";
+pub const PORT_ALLOC_FILE: &str = "/etc/wwps/.port_alloc";
 const XRAY_PORT_MIN: u16 = 10000;
 const XRAY_PORT_MAX: u16 = 60000;
 /// 端口跳跃范围大小：主端口 + 99 个跳跃端口（共 100 个连续端口）。

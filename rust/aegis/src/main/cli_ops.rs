@@ -1,21 +1,19 @@
 use aegis::core::paths::acme;
 use aegis::core::security::acme::AcmeManager;
 use aegis::core::security::firewall::{
-    FirewallBackend, FirewallManager, OWNED_RULES_PATH, load_owned_at, stale_owned,
+    FirewallBackend, FirewallManager, OWNED_RULES_PATH, OwnedRule, load_owned_at, stale_owned,
 };
 use aegis::core::singbox::SingBoxConfigManager;
-use aegis::core::system::log_audit::LogAudit;
+use aegis::core::system::log_audit::{LogAudit, SERVICE_SING_BOX, SERVICE_WWPS_CORE};
 use aegis::core::xray::ConfigManager;
-use aegis::core::xray::port_allocator::{PortAllocData, PortAllocator};
+use aegis::core::xray::port_allocator::{PORT_ALLOC_FILE, PortAllocData, PortAllocator};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-/// 与 `PortAllocator` 内部常量一致；该常量未公开，只用于 doctor 的损坏检测。
-const PORT_ALLOC_FILE: &str = "/etc/wwps/.port_alloc";
-const SERVICES: [&str; 3] = ["wwps-aegis", "wwps-core", "wwps-box"];
+const SERVICES: [&str; 3] = ["wwps-aegis", SERVICE_WWPS_CORE, SERVICE_SING_BOX];
 
 #[derive(Serialize)]
 struct Rule {
@@ -80,6 +78,13 @@ struct LocksInfo {
 }
 
 #[derive(Serialize)]
+struct ErrorsInfo {
+    ledger: Option<String>,
+    port_alloc: Option<String>,
+    scheduler: Option<String>,
+}
+
+#[derive(Serialize)]
 struct StatusReport {
     version: &'static str,
     binary_hash: String,
@@ -90,6 +95,7 @@ struct StatusReport {
     certs: CertsInfo,
     scheduler: SchedulerInfo,
     locks: LocksInfo,
+    errors: ErrorsInfo,
 }
 
 #[derive(Default)]
@@ -319,6 +325,11 @@ async fn gather() -> (StatusReport, Health) {
         certs,
         scheduler: SchedulerInfo { tasks },
         locks: locks_info(),
+        errors: ErrorsInfo {
+            ledger: health.ledger_error.clone(),
+            port_alloc: health.port_alloc_error.clone(),
+            scheduler: health.scheduler_error.clone(),
+        },
     };
     (report, health)
 }
@@ -349,6 +360,9 @@ fn print_status(report: &StatusReport) {
     println!("  allowed: {}", join_ports(&report.firewall.allowed_ports));
     println!("  owned: {}", format_rules(&report.firewall.owned_rules));
     println!("  stale: {}", format_rules(&report.firewall.stale));
+    if let Some(e) = &report.errors.ledger {
+        println!("  WARN ledger: {e}");
+    }
     println!("端口分配:");
     println!(
         "  locked: {}",
@@ -363,6 +377,9 @@ fn print_status(report: &StatusReport) {
                 range.main, range.start, range.end
             );
         }
+    }
+    if let Some(e) = &report.errors.port_alloc {
+        println!("  WARN port_alloc: {e}");
     }
     println!(
         "证书 (acme.sh {}):",
@@ -384,6 +401,9 @@ fn print_status(report: &StatusReport) {
         }
     }
     println!("调度器: {} 个任务", report.scheduler.tasks);
+    if let Some(e) = &report.errors.scheduler {
+        println!("  WARN scheduler: {e}");
+    }
     println!(
         "锁: exclusive={} maintenance={}",
         report.locks.exclusive, report.locks.maintenance
@@ -448,12 +468,22 @@ pub async fn run_doctor(json: bool) -> Result<()> {
         let service = &report.services[name];
         if service.active {
             doctor.ok(&format!("service {name}"), &service.status);
-        } else {
+        } else if name == SERVICES[0] {
+            // aegis 本体是 bot，停止即失去全部服务能力，仍为 critical。
             doctor.critical(
                 &format!("service {name}"),
                 format!("status={}", service.status),
             );
+        } else {
+            doctor.warn(
+                &format!("service {name}"),
+                format!("status={}", service.status),
+            );
         }
+    }
+
+    if report.firewall.backend == "none" {
+        doctor.warn("firewall backend", "未检测到 ufw/firewalld");
     }
 
     match &health.ledger_error {
@@ -525,6 +555,9 @@ pub async fn run_ports() -> Result<()> {
     println!("singbox_ports: {}", format_ports(&singbox_ports));
     println!("firewall_allowed: {}", format_ports(&firewall.allowed));
     println!("ledger: {}", format_rules(&firewall.owned));
+    if let Some(e) = &firewall.ledger_error {
+        println!("WARN ledger: {e}");
+    }
     Ok(())
 }
 
@@ -566,11 +599,37 @@ pub async fn run_ledger() -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Removal {
+    Port(u16),
+    Range(u16, u16),
+}
+
+/// 把账本中的过期规则映射为具体的删除动作（`start == end` 即单端口）。
+fn removal_plan(rules: &[OwnedRule]) -> Vec<Removal> {
+    rules
+        .iter()
+        .map(|rule| {
+            if rule.start == rule.end {
+                Removal::Port(rule.start)
+            } else {
+                Removal::Range(rule.start, rule.end)
+            }
+        })
+        .collect()
+}
+
 pub async fn run_sync_firewall(apply: bool) -> Result<()> {
     if apply {
         // SAFETY: geteuid 无参数、无副作用，只读取调用进程的 euid。
         if unsafe { libc::geteuid() } != 0 {
             anyhow::bail!("--sync-firewall --apply 需要 root 权限");
+        }
+        // 跨进程 race：bot 在启动时也会同步防火墙，两个进程同时改写 ufw 会互相覆盖。
+        if LogAudit::service_status(SERVICES[0]).await.active {
+            anyhow::bail!(
+                "wwps-aegis 服务正在运行，请先 systemctl stop wwps-aegis，或依赖 bot 启动时的自动同步"
+            );
         }
     }
 
@@ -591,20 +650,24 @@ pub async fn run_sync_firewall(apply: bool) -> Result<()> {
         return Ok(());
     }
 
-    let total = stale.len();
+    let plan = removal_plan(&stale);
+    let total = plan.len();
     let mut removed = 0u32;
     let mut failed = 0u32;
-    for rule in &stale {
-        let result = if rule.start == rule.end {
-            FirewallManager::remove_port(rule.start).await
-        } else {
-            FirewallManager::remove_port_range(rule.start, rule.end).await
+    for removal in &plan {
+        let result = match *removal {
+            Removal::Port(port) => FirewallManager::remove_port(port).await,
+            Removal::Range(start, end) => FirewallManager::remove_port_range(start, end).await,
         };
         match result {
             Ok(()) => removed += 1,
             Err(e) => {
                 failed += 1;
-                eprintln!("移除 {}-{} 失败: {e}", rule.start, rule.end);
+                let label = match *removal {
+                    Removal::Port(port) => port.to_string(),
+                    Removal::Range(start, end) => format!("{start}-{end}"),
+                };
+                eprintln!("移除 {label} 失败: {e}");
             }
         }
     }
@@ -656,5 +719,23 @@ mod tests {
     fn range_label_distinguishes_single_and_range() {
         assert_eq!(range_label(&Rule { start: 5, end: 5 }), "5");
         assert_eq!(range_label(&Rule { start: 5, end: 9 }), "5-9");
+    }
+
+    #[test]
+    fn removal_plan_maps_single_port_and_range() {
+        let rules = vec![
+            OwnedRule {
+                start: 8080,
+                end: 8080,
+            },
+            OwnedRule {
+                start: 9000,
+                end: 9099,
+            },
+        ];
+        assert_eq!(
+            removal_plan(&rules),
+            vec![Removal::Port(8080), Removal::Range(9000, 9099)]
+        );
     }
 }
