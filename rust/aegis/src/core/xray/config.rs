@@ -1212,7 +1212,12 @@ impl ConfigManager {
             }
         }
         if deleted > 0 {
-            let _ = crate::core::system::maintenance::MaintenanceManager::reload_core().await;
+            // 文件已删，重载失败不应伪装成完全成功：留一条可查的告警，UI 仍报告删除数。
+            if let Err(e) =
+                crate::core::system::maintenance::MaintenanceManager::reload_core().await
+            {
+                log::warn!("删除配置后重载核心失败，配置已删但运行态未刷新: {e}");
+            }
         }
         deleted
     }

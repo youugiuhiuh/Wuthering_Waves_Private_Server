@@ -1454,14 +1454,15 @@ pub async fn handle(event: &CallbackEvent) -> HandlerResult {
                 .unwrap_or_default();
 
             if paths.is_empty() {
-                event
+                // 可能是 redirect 目标（callback 已被回答过），重复 answer 失败不能中断。
+                let _ = event
                     .adapter
                     .answer_callback(
                         &event.target,
                         &event.callback_id,
                         Some(t!("menu.singbox_no_files").into_owned()),
                     )
-                    .await?;
+                    .await;
             } else {
                 let mut rows = group_rows(&group_entries(build_entries(&paths).await));
                 rows.push(vec![InlineButton {
@@ -1505,27 +1506,29 @@ pub async fn handle(event: &CallbackEvent) -> HandlerResult {
                 return Ok(HandlerAction::Redirect("sb_del_select".to_string()));
             };
             let page = paginate(group_list, page);
-            let oldest_batch = group_list.len().min(GROUP_OLDEST_BATCH);
             let mut rows = entry_rows(&page);
             let nav = page_nav_row(group, &page);
             if !nav.is_empty() {
                 rows.push(nav);
             }
-            rows.push(vec![
-                InlineButton {
-                    text: t!("menu.singbox_del_group_n", "0" => oldest_batch.to_string())
+            let mut bulk = Vec::new();
+            // 组本身就不比 N 大时，「删最旧 N 个」等价于「删全部」，隐掉以免误导。
+            if group_list.len() > GROUP_OLDEST_BATCH {
+                bulk.push(InlineButton {
+                    text: t!("menu.singbox_del_group_n", "0" => GROUP_OLDEST_BATCH.to_string())
                         .into_owned(),
                     data: format!(
-                        "{GROUP_OLDEST_CONFIRM_PREFIX}{}:{oldest_batch}",
+                        "{GROUP_OLDEST_CONFIRM_PREFIX}{}:{GROUP_OLDEST_BATCH}",
                         group.key()
                     ),
-                },
-                InlineButton {
-                    text: t!("menu.singbox_del_group_all", "0" => group_list.len().to_string())
-                        .into_owned(),
-                    data: format!("{GROUP_ALL_CONFIRM_PREFIX}{}", group.key()),
-                },
-            ]);
+                });
+            }
+            bulk.push(InlineButton {
+                text: t!("menu.singbox_del_group_all", "0" => group_list.len().to_string())
+                    .into_owned(),
+                data: format!("{GROUP_ALL_CONFIRM_PREFIX}{}", group.key()),
+            });
+            rows.push(bulk);
             rows.push(vec![InlineButton {
                 text: t!("menu.back_user").into(),
                 data: "sb_del_select".into(),
@@ -1584,8 +1587,9 @@ pub async fn handle(event: &CallbackEvent) -> HandlerResult {
                     MessageContent {
                         text: t!(
                             "menu.singbox_confirm_detail",
-                            "0" => entry.label.clone(),
-                            "1" => name,
+                            // label 含 SNI，name 是文件名：都来自磁盘内容，进 HTML 前必须转义。
+                            "0" => crate::utils::escape_html(&entry.label),
+                            "1" => crate::utils::escape_html(name),
                             "2" => ports_text(&ports),
                             "3" => hop_text(&ports)
                         )
