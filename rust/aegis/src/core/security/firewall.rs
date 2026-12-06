@@ -47,6 +47,17 @@ pub fn save_owned_at(path: &Path, rules: &[OwnedRule]) -> Result<()> {
     tmp.persist(path)
         .map_err(|e| e.error)
         .with_context(|| format!("替换防火墙账本失败: {}", path.display()))?;
+
+    // rename 只保证文件内容落盘；目录项也要 sync 才能抗掉电。
+    // 失败仅告警：账本已替换成功，不能因此让主流程失败。
+    match std::fs::File::open(parent) {
+        Ok(dir) => {
+            if let Err(e) = dir.sync_all() {
+                log::warn!("同步防火墙账本目录失败: {}: {}", parent.display(), e);
+            }
+        }
+        Err(e) => log::warn!("打开防火墙账本目录失败: {}: {}", parent.display(), e),
+    }
     Ok(())
 }
 
@@ -213,8 +224,8 @@ impl FirewallManager {
     pub async fn remove_port(port: u16) -> Result<()> {
         match Self::detect_backend().await {
             Some(FirewallBackend::Ufw) => {
-                let _ = UfwClient::remove_port(port, "tcp").await;
-                let _ = UfwClient::remove_port(port, "udp").await;
+                UfwClient::remove_port(port, "tcp").await?;
+                UfwClient::remove_port(port, "udp").await?;
             }
             Some(FirewallBackend::Firewalld) => {
                 FirewalldClient::remove_port(port, "tcp").await?;
