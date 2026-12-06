@@ -7,6 +7,7 @@ use crate::core::security::acme::{AcmeManager, CertPaths, XhttpDeployMode};
 use crate::core::singbox::hysteria2::{Hy2LinkStyle, Hysteria2ObfsType};
 use crate::core::system::SystemMonitor;
 use crate::core::system::maintenance::MaintenanceManager;
+use crate::core::system::operations::try_begin_exclusive_op;
 use crate::core::types::{DomainFlowSource, DomainInputState, DomainInputStep, IpVersion};
 use crate::core::xray::config::XhttpAlpn;
 use crate::core::xray::installer::{RealityInstallOutcome, RealityInstaller};
@@ -1030,6 +1031,17 @@ async fn handle_pq_mgmt(event: &CallbackEvent) -> HandlerResult {
 }
 
 async fn handle_pq_del(event: &CallbackEvent) -> HandlerResult {
+    let Some(_op_guard) = try_begin_exclusive_op() else {
+        event
+            .adapter
+            .answer_callback(
+                &event.target,
+                &event.callback_id,
+                Some(t!("ops.op_busy").into_owned()),
+            )
+            .await?;
+        return Ok(HandlerAction::Redirect("m_pq_mgmt".to_string()));
+    };
     match ConfigManager::delete_reality_pq().await {
         Ok(()) => {
             event
@@ -1056,6 +1068,17 @@ async fn handle_pq_del(event: &CallbackEvent) -> HandlerResult {
 }
 
 async fn handle_pq_init(event: &CallbackEvent) -> HandlerResult {
+    let Some(_op_guard) = try_begin_exclusive_op() else {
+        event
+            .adapter
+            .answer_callback(
+                &event.target,
+                &event.callback_id,
+                Some(t!("ops.op_busy").into_owned()),
+            )
+            .await?;
+        return Ok(HandlerAction::Redirect("m_pq_mgmt".to_string()));
+    };
     match ConfigManager::generate_reality_pq_keys().await {
         Ok(()) => {
             event

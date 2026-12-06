@@ -167,6 +167,7 @@ system:
 
 ops:
   init_fail: "⚠️ 初始化配置状态失败，请重试。"
+  op_busy: "⏳ 正在执行其他操作，请稍后再试"
   reload_success: "✅ 已重启核心"
   singbox_restart_success: "✅ Sing-box 已重启"
   singbox_restart: "🔄 重启 Sing-box"

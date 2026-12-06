@@ -163,6 +163,7 @@ system:
 
 ops:
   init_fail: "⚠️ 設定状態の初期化に失敗しました。再試行してください。"
+  op_busy: "⏳ 別の操作を実行中です。しばらくしてから再試行してください"
   reload_success: "✅ コアを再起動しました"
   singbox_restart_success: "✅ Sing-box 再起動完了"
   singbox_restart: "🔄 Sing-box 再起動"
