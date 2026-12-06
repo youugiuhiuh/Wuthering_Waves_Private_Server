@@ -163,6 +163,7 @@ system:
 
 ops:
   init_fail: "⚠️ Failed to initialize configuration state. Please retry."
+  op_busy: "⏳ Another operation is in progress, please try again later"
   reload_success: "✅ Core reloaded"
   singbox_restart_success: "✅ Sing-box restarted"
   singbox_restart: "🔄 Restart Sing-box"

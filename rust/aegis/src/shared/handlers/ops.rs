@@ -3,7 +3,7 @@ use crate::core::security::acme::XhttpDeployMode;
 use crate::core::singbox::SingBoxInstaller;
 use crate::core::system::SystemMonitor;
 use crate::core::system::maintenance::MaintenanceManager;
-use crate::core::system::operations::{Operations, REBOOT_FLAG};
+use crate::core::system::operations::{Operations, REBOOT_FLAG, try_begin_exclusive_op};
 use crate::core::system::upgrade::UpgradeManager;
 use crate::core::types::IpVersion;
 use crate::core::xray::config::{ConfigManager, XhttpAlpn};
@@ -556,6 +556,23 @@ pub async fn run_one_click(
 ) -> anyhow::Result<()> {
     let adapter = event.adapter.clone();
     let target = event.target.clone();
+    let Some(_op_guard) = try_begin_exclusive_op() else {
+        // callback 可能已被应答或为空，改为发消息才能可靠触达用户。
+        if let Err(e) = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: t!("ops.op_busy").into_owned(),
+                    markup: None,
+                },
+            )
+            .await
+        {
+            log::warn!("发送并发忙碌提示失败: {}", e);
+        }
+        return Ok(());
+    };
+
     let msg_id = event.msg_id.clone();
 
     let (tx, _update_task) =

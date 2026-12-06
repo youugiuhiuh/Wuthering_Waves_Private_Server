@@ -26,30 +26,64 @@ fn truncate_output(s: &str, max_len: usize) -> String {
     }
 }
 
-/// Which listener protocol a `netstat` probe should count as "in use".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PortProbe {
-    Both,
-    Tcp,
-    Udp,
+/// Probe both address families, dropping each socket before the next bind.
+///
+/// `AddrInUse` on either family means the port is taken (e.g. `listen [::]:443`).
+/// `AddrNotAvailable`/`Unsupported` means that family has no stack here, so it
+/// imposes no constraint. Any other error is logged and treated as available.
+///
+/// shortcut: fail-open on unexpected errors (EACCES/EMFILE/…) means every port
+/// can look available and the real failure only shows when the service starts.
+/// Keep it so bind glitches don't block port allocation; upgrade if that is hit.
+fn port_available<T, F>(port: u16, bind: F) -> bool
+where
+    F: Fn(std::net::SocketAddr) -> std::io::Result<T>,
+{
+    let addrs = [
+        (
+            std::net::IpAddr::from(std::net::Ipv4Addr::UNSPECIFIED),
+            "IPv4",
+        ),
+        (
+            std::net::IpAddr::from(std::net::Ipv6Addr::UNSPECIFIED),
+            "IPv6",
+        ),
+    ];
+    addrs.iter().all(|(ip, family)| {
+        let addr = std::net::SocketAddr::new(*ip, port);
+        match bind(addr) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                true
+            }
+            Err(e) => {
+                log::warn!("{} 端口 {} 探测失败，视为可用: {}", family, port, e);
+                true
+            }
+        }
+    })
 }
 
-/// Whether `netstat` output lists `port` as in use.
+/// Whether `port` can be bound for TCP on both IPv4 and IPv6 right now.
 ///
-/// `PortProbe::Both` keeps the original `is_port_available` semantics: any
-/// `:<port>` occurrence (TCP or UDP) counts. `Tcp`/`Udp` restrict the match to
-/// `tcp*`/`udp*` rows so the other protocol's listener is ignored.
-fn netstat_port_in_use(output: &str, port: u16, probe: PortProbe) -> bool {
-    let needle = format!(":{}", port);
-    output.lines().any(|line| {
-        let line = line.trim_start();
-        let protocol_matches = match probe {
-            PortProbe::Both => true,
-            PortProbe::Tcp => line.starts_with("tcp"),
-            PortProbe::Udp => line.starts_with("udp"),
-        };
-        protocol_matches && line.contains(&needle)
-    })
+/// shortcut: one bind attempt per family, no retry loop — retrying while other
+/// probes hold the port would stall port allocation. Upgrade if spurious bind
+/// errors appear.
+fn tcp_port_available(port: u16) -> bool {
+    port_available(port, std::net::TcpListener::bind)
+}
+
+/// Whether `port` can be bound for UDP on both IPv4 and IPv6 right now.
+///
+/// shortcut: one bind attempt per family, no retry loop — same rationale as TCP.
+fn udp_port_available(port: u16) -> bool {
+    port_available(port, std::net::UdpSocket::bind)
 }
 
 async fn run_apt_stage<F>(
@@ -696,25 +730,16 @@ impl MaintenanceManager {
     }
 
     pub async fn is_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-tunlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Both),
-            Err(_) => true,
-        }
+        tcp_port_available(port) && udp_port_available(port)
     }
 
     /// TCP-only probe: a UDP listener (e.g. an H3 node on 443) does not block it.
     pub async fn is_tcp_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-tlnp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Tcp),
-            Err(_) => true,
-        }
+        tcp_port_available(port)
     }
 
     pub async fn is_udp_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-unlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Udp),
-            Err(_) => true,
-        }
+        udp_port_available(port)
     }
 
     pub async fn allow_port(port: u16) -> Result<()> {
@@ -733,7 +758,18 @@ impl MaintenanceManager {
     }
 
     pub async fn sync_firewall_with_configs() -> Result<()> {
+        use crate::core::security::firewall::{self, FirewallManager};
         use std::collections::HashSet;
+
+        // 账本读不到（缺失视为空）或损坏时绝不删除任何端口。
+        let owned = match firewall::load_owned_at(std::path::Path::new(firewall::OWNED_RULES_PATH))
+        {
+            Ok(owned) => owned,
+            Err(e) => {
+                log::warn!("防火墙端口同步: 读取账本失败，跳过清理: {}", e);
+                return Ok(());
+            }
+        };
 
         let xray_ports = crate::core::xray::ConfigManager::collect_all_ports()
             .await
@@ -746,13 +782,9 @@ impl MaintenanceManager {
         let mut required: HashSet<u16> = HashSet::new();
         required.extend(xray_ports);
         required.extend(singbox_ports);
-        required.insert(22); // SSH
 
-        let current = crate::core::security::firewall::FirewallManager::list_allowed_ports()
-            .await
-            .unwrap_or_default();
-
-        let stale: HashSet<u16> = current.difference(&required).copied().collect();
+        // 只清理账本里我们自己开过、且已不在配置中的规则。
+        let stale = firewall::stale_owned(&owned, &required);
 
         if stale.is_empty() {
             log::info!("防火墙端口同步: 无需清理");
@@ -760,26 +792,36 @@ impl MaintenanceManager {
         }
 
         log::warn!(
-            "防火墙端口同步: 发现 {} 个过期端口待清理: {:?}",
+            "防火墙端口同步: 发现 {} 条本程序添加的过期规则待清理: {:?}",
             stale.len(),
             stale.iter().take(20).collect::<Vec<_>>()
         );
 
         let mut removed = 0u32;
-        for port in &stale {
-            match crate::core::security::firewall::FirewallManager::remove_port(*port).await {
+        for rule in &stale {
+            let result = if rule.start == rule.end {
+                FirewallManager::remove_port(rule.start).await
+            } else {
+                FirewallManager::remove_port_range(rule.start, rule.end).await
+            };
+            match result {
                 Ok(()) => {
                     removed += 1;
-                    log::info!("防火墙: 已移除过期端口 {}", port);
+                    log::info!("防火墙: 已移除过期规则 {}-{}", rule.start, rule.end);
                 }
                 Err(e) => {
-                    log::warn!("防火墙: 移除端口 {} 失败: {}", port, e);
+                    log::warn!(
+                        "防火墙: 移除过期规则 {}-{} 失败: {}",
+                        rule.start,
+                        rule.end,
+                        e
+                    );
                 }
             }
         }
 
         log::info!(
-            "防火墙端口同步完成: 移除 {} / {} 个过期端口",
+            "防火墙端口同步完成: 移除 {} / {} 条过期规则",
             removed,
             stale.len()
         );
@@ -796,60 +838,25 @@ impl MaintenanceManager {
     }
 
     /// 允许端口范围（IPv4）
-    /// 检测 ufw 和 firewalld 是否激活，然后调用相应的方法添加端口范围
+    /// 统一走 FirewallManager，保证添加成功后会记账。
     pub async fn allow_port_range(start: u16, end: u16) -> Result<()> {
-        // 检测 ufw 是否激活
-        if Self::is_ufw_active().await {
-            crate::core::security::ufw::UfwClient::add_port_range(start, end, "udp").await?;
-        }
-
-        // 检测 firewalld 是否激活
-        if Self::is_firewalld_active().await {
-            crate::core::security::firewalld::FirewalldClient::add_port_range(start, end, "udp")
-                .await?;
-        }
-
-        Ok(())
+        crate::core::security::firewall::FirewallManager::add_port_range(start, end).await
     }
 
     /// 允许端口范围（IPv6）
-    /// firewalld 自动处理 IPv6，无需额外调用
     pub async fn allow_port_range_v6(start: u16, end: u16) -> Result<()> {
-        // 检测 ufw 是否激活
-        if Self::is_ufw_active().await {
-            crate::core::security::ufw::UfwClient::add_port_range_v6(start, end, "udp").await?;
-        }
-
-        // firewalld 自动处理 IPv6，无需额外调用
-
-        Ok(())
+        crate::core::security::firewall::FirewallManager::add_port_range_v6(start, end).await
     }
 
     /// 移除端口范围（IPv4）
-    /// 检测 ufw 和 firewalld 是否激活，然后调用相应的方法移除端口范围
+    /// 统一走 FirewallManager，保证移除成功后会销账。
     pub async fn remove_port_range(start: u16, end: u16) -> Result<()> {
-        // 检测 ufw 是否激活
-        if Self::is_ufw_active().await {
-            crate::core::security::ufw::UfwClient::remove_port_range(start, end, "udp").await?;
-        }
-
-        // 检测 firewalld 是否激活
-        if Self::is_firewalld_active().await {
-            crate::core::security::firewalld::FirewalldClient::remove_port_range(start, end, "udp")
-                .await?;
-        }
-
-        Ok(())
+        crate::core::security::firewall::FirewallManager::remove_port_range(start, end).await
     }
 
     /// 移除端口范围（IPv6）
     pub async fn remove_port_range_v6(start: u16, end: u16) -> Result<()> {
-        // 检测 ufw 是否激活
-        if Self::is_ufw_active().await {
-            crate::core::security::ufw::UfwClient::remove_port_range_v6(start, end, "udp").await?;
-        }
-
-        Ok(())
+        crate::core::security::firewall::FirewallManager::remove_port_range_v6(start, end).await
     }
 
     /// 默认的自毁目标路径列表
@@ -1328,57 +1335,63 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    const TCP_ONLY: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
-";
+    #[tokio::test]
+    async fn tcp_port_is_unavailable_when_bound() {
+        let listener = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
 
-    const UDP_ONLY: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
-";
-
-    const BOTH: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
-udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
-";
-
-    #[test]
-    fn netstat_both_probe_port_available_when_any_listener_on_port() {
-        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Both));
-        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Both));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Both));
-    }
-
-    #[test]
-    fn netstat_tcp_probe_port_available_ignores_udp_listener() {
         assert!(
-            !netstat_port_in_use(UDP_ONLY, 443, PortProbe::Tcp),
-            "仅 UDP 监听时 TCP 端口应可用"
+            !MaintenanceManager::is_tcp_port_available(port).await,
+            "TCP 被占用时 TCP 探测应报告不可用"
         );
-        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Tcp));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Tcp));
-    }
-
-    #[test]
-    fn netstat_udp_probe_port_available_ignores_tcp_listener() {
         assert!(
-            !netstat_port_in_use(TCP_ONLY, 443, PortProbe::Udp),
-            "仅 TCP 监听时 UDP 端口应可用"
+            !MaintenanceManager::is_port_available(port).await,
+            "Both 探测要求 TCP 与 UDP 均可用"
         );
-        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Udp));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Udp));
     }
 
-    #[test]
-    fn netstat_free_port_available_for_every_probe() {
-        for probe in [PortProbe::Both, PortProbe::Tcp, PortProbe::Udp] {
-            assert!(
-                !netstat_port_in_use(BOTH, 8443, probe),
-                "{probe:?} 未监听端口应可用"
-            );
-        }
+    #[tokio::test]
+    async fn udp_port_is_unavailable_when_bound() {
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+
+        assert!(
+            !MaintenanceManager::is_udp_port_available(port).await,
+            "UDP 被占用时 UDP 探测应报告不可用"
+        );
+        assert!(
+            !MaintenanceManager::is_port_available(port).await,
+            "Both 探测要求 TCP 与 UDP 均可用"
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_probe_ignores_udp_listener() {
+        // Reserve a TCP port first and release it, so the UDP bind below can't
+        // land on a port another TCP listener already holds.
+        let tcp = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        drop(tcp);
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
+
+        assert!(
+            MaintenanceManager::is_tcp_port_available(port).await,
+            "仅 UDP 监听不应阻塞 TCP 探测"
+        );
+        drop(socket);
+    }
+
+    #[tokio::test]
+    async fn ipv6_listener_makes_tcp_port_unavailable() {
+        let Ok(listener) = std::net::TcpListener::bind("[::]:0") else {
+            return; // no IPv6 stack in this environment
+        };
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(
+            !MaintenanceManager::is_tcp_port_available(port).await,
+            "IPv6 监听也应让 TCP 探测报告不可用"
+        );
     }
 
     /// Startup must run the same reconciliation that `reload_core` does.

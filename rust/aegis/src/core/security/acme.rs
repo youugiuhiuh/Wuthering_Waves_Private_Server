@@ -1,6 +1,7 @@
 use crate::core::{paths::acme, types::DnsProvider};
 use anyhow::{Context, Result, bail};
 use percent_encoding::percent_decode_str;
+use sha2::{Digest, Sha256};
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
@@ -15,6 +16,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const MIN_VALIDITY: u64 = 30 * 24 * 60 * 60;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const ACME_SERVER: &str = "letsencrypt";
+const ACME_SH_VERSION: &str = "3.1.7";
+const ACME_SH_SHA256: &str = "e068807a3e296dd3f45070335f9dc091ecfac3049faa1fb5e1ef89f7a9836655";
+const ACME_SH_MAX_ARCHIVE_BYTES: u64 = 5 * 1024 * 1024;
 // Two passes cover direct and once-wrapped provider output without unbounded decoding.
 const CREDENTIAL_ENCODING_DEPTH: usize = 2;
 #[cfg(target_os = "linux")]
@@ -201,11 +205,54 @@ impl AcmeManager {
             return Ok(PathBuf::from(acme::BIN));
         }
 
-        run_command("sh", &["-c", "curl -fsSL https://get.acme.sh | sh"], &[]).await?;
+        let url = acme_sh_download_url();
+        let max_filesize = ACME_SH_MAX_ARCHIVE_BYTES.to_string();
+        let output = run_command(
+            "curl",
+            &[
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "3",
+                "--max-filesize",
+                &max_filesize,
+                &url,
+            ],
+            &[],
+        )
+        .await?;
+        let archive = output.stdout;
+        let limit = usize::try_from(ACME_SH_MAX_ARCHIVE_BYTES).unwrap_or(usize::MAX);
+        if archive.is_empty() {
+            bail!("acme.sh archive download from {url} was empty");
+        }
+        if archive.len() > limit {
+            bail!("acme.sh archive download from {url} exceeded {ACME_SH_MAX_ARCHIVE_BYTES} bytes");
+        }
+        verify_sha256_hex(&archive, ACME_SH_SHA256)?;
+
+        let directory = tempfile::tempdir().context("failed to create acme.sh temp dir")?;
+        let archive_path = directory.path().join("acme.sh.zip");
+        fs::write(&archive_path, &archive).context("failed to write acme.sh archive")?;
+        let script = extract_acme_sh_archive(&archive_path, directory.path())?;
+        let root = script
+            .parent()
+            .context("acme.sh extracted path has no parent directory")?;
+
+        run_command_in_dir(
+            "sh",
+            &["./acme.sh", "--install", "--nocron", "--home", acme::HOME],
+            &[],
+            root,
+        )
+        .await?;
         if !Path::new(acme::BIN).is_file() {
             bail!("ACME installer completed without creating {}", acme::BIN);
         }
-        run_command(acme::BIN, &["--install-cronjob"], &[]).await?;
+        run_command(acme::BIN, &["--install-cronjob", "--home", acme::HOME], &[]).await?;
         tighten_acme_permissions()?;
         Ok(PathBuf::from(acme::BIN))
     }
@@ -541,6 +588,44 @@ fn set_mode_if_exists(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
+fn acme_sh_download_url() -> String {
+    format!("https://github.com/acmesh-official/acme.sh/archive/refs/tags/{ACME_SH_VERSION}.zip")
+}
+
+fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> Result<()> {
+    let actual = hex::encode(Sha256::digest(bytes));
+    if actual.eq_ignore_ascii_case(expected_hex.trim()) {
+        return Ok(());
+    }
+    bail!("acme.sh archive SHA-256 mismatch: expected {expected_hex}, got {actual}")
+}
+
+fn extract_acme_sh_archive(archive: &Path, destination: &Path) -> Result<PathBuf> {
+    let file = fs::File::open(archive).context("failed to open acme.sh archive")?;
+    let mut zip = zip::ZipArchive::new(file).context("acme.sh archive is not a valid zip")?;
+    zip.extract(destination)
+        .context("failed to extract acme.sh archive")?;
+    find_acme_sh_script(destination).context("acme.sh script missing from extracted archive")
+}
+
+fn find_acme_sh_script(root: &Path) -> Option<PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|name| name == "acme.sh") && path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 fn tighten_acme_permissions() -> Result<()> {
     set_mode_if_exists(Path::new(acme::HOME), 0o700)?;
     set_mode_if_exists(Path::new(acme::ACCOUNT_CONF), 0o600)
@@ -721,6 +806,33 @@ async fn run_command(program: &str, args: &[&str], environment: &[(&str, &str)])
         &stripped_env,
         COMMAND_TIMEOUT,
         is_acme_program(program),
+        None,
+    )
+    .await
+}
+
+async fn run_command_in_dir(
+    program: &str,
+    args: &[&str],
+    environment: &[(&str, &str)],
+    dir: &Path,
+) -> Result<Output> {
+    let owned_env: Vec<(String, String)> = environment
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let stripped_env: Vec<String> = DNS_CREDENTIAL_VARS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    run_command_inner(
+        program,
+        args,
+        owned_env,
+        &stripped_env,
+        COMMAND_TIMEOUT,
+        is_acme_program(program),
+        Some(dir),
     )
     .await
 }
@@ -746,6 +858,7 @@ async fn run_command_with_timeout(
         &stripped_env,
         timeout,
         is_acme_program(program),
+        None,
     )
     .await
 }
@@ -757,6 +870,7 @@ async fn run_command_inner(
     strip_vars: &[String],
     timeout: Duration,
     is_acme_program: bool,
+    current_dir: Option<&Path>,
 ) -> Result<Output> {
     #[cfg(target_os = "linux")]
     let process_token = process_token();
@@ -778,6 +892,9 @@ async fn run_command_inner(
         command.args(args);
         command
     };
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1878,6 +1995,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             true,
+            None,
         )
         .await
         .unwrap();
@@ -1896,6 +2014,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             true,
+            None,
         )
         .await
         .unwrap_err();
@@ -1918,6 +2037,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2235,5 +2355,46 @@ mod tests {
         assert!(identity_matches(expected, Some(same)));
         assert!(!identity_matches(expected, Some(reused)));
         assert!(!identity_matches(expected, None));
+    }
+
+    #[test]
+    fn verify_sha256_hex_rejects_wrong_digest() {
+        assert!(verify_sha256_hex(b"acme.sh archive", &"0".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn verify_sha256_hex_accepts_matching_digest() {
+        let expected = hex::encode(Sha256::digest(b"acme.sh archive"));
+        assert!(verify_sha256_hex(b"acme.sh archive", &expected).is_ok());
+    }
+
+    #[test]
+    fn verify_sha256_hex_is_case_insensitive() {
+        let expected = hex::encode(Sha256::digest(b"acme.sh archive")).to_uppercase();
+        assert!(verify_sha256_hex(b"acme.sh archive", &expected).is_ok());
+    }
+
+    #[test]
+    fn acme_sh_download_url_is_pinned() {
+        let url = acme_sh_download_url();
+        assert!(
+            url.contains(ACME_SH_VERSION),
+            "url must pin the version: {url}"
+        );
+        assert!(!url.contains("master"));
+        assert!(!url.contains("latest"));
+    }
+
+    #[test]
+    fn find_acme_sh_script_searches_nested_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let nested = directory.path().join("acme.sh-3.1.7");
+        fs::create_dir_all(nested.join("deploy")).unwrap();
+        fs::write(nested.join("acme.sh"), b"#!/bin/sh\n").unwrap();
+        assert_eq!(
+            find_acme_sh_script(directory.path()),
+            Some(nested.join("acme.sh"))
+        );
+        assert_eq!(find_acme_sh_script(&nested.join("deploy")), None);
     }
 }

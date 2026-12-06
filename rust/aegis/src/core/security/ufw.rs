@@ -33,10 +33,8 @@ impl UfwClient {
                         return Ok(());
                     }
 
-                    // 逻辑去重：如果提示规则已存在，视作成功
-                    if stdout.contains("Skipping adding existing rule")
-                        || stderr.contains("Skipping adding existing rule")
-                    {
+                    // 逻辑去重：已存在 / 已不存在都视作幂等成功
+                    if ufw_output_is_success(&stdout, &stderr) {
                         return Ok(());
                     }
 
@@ -162,6 +160,19 @@ impl UfwClient {
     }
 }
 
+/// UFW 退出码非零时，有些"错误"其实是幂等成功，必须当作成功，否则删除失败也会销账。
+/// - 添加已存在的规则：`Skipping adding existing rule`
+/// - 删除不存在的规则：`Could not delete non-existent rule`
+fn ufw_output_is_success(stdout: &str, stderr: &str) -> bool {
+    const IDEMPOTENT: [&str; 2] = [
+        "Skipping adding existing rule",
+        "Could not delete non-existent rule",
+    ];
+    IDEMPOTENT
+        .iter()
+        .any(|needle| stdout.contains(needle) || stderr.contains(needle))
+}
+
 fn parse_ufw_allowed_ports(stdout: &str) -> HashSet<u16> {
     let mut ports = HashSet::new();
     for line in stdout.lines() {
@@ -199,6 +210,22 @@ mod tests {
         let mutex = &UFW_MUTEX;
         assert!(std::mem::size_of::<Mutex<()>>() > 0);
         let _ = mutex;
+    }
+
+    #[test]
+    fn test_ufw_output_is_success_idempotent() {
+        // 添加已存在 / 删除不存在：退出码非零但语义成功，必须销账。
+        assert!(ufw_output_is_success("Skipping adding existing rule", ""));
+        assert!(ufw_output_is_success(
+            "",
+            "Could not delete non-existent rule"
+        ));
+    }
+
+    #[test]
+    fn test_ufw_output_is_success_rejects_real_errors() {
+        assert!(!ufw_output_is_success("", "ERROR: Could not load iptables"));
+        assert!(!ufw_output_is_success("", ""));
     }
 
     #[test]

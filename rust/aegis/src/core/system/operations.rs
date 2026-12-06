@@ -268,6 +268,29 @@ impl Drop for FlagGuard {
     }
 }
 
+pub static EXCLUSIVE_OP_FLAG: Lazy<AtomicBool> = Lazy::new(|| AtomicBool::new(false));
+
+pub struct OpGuard(&'static AtomicBool);
+
+impl Drop for OpGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 独占操作锁：拿不到返回 None，拿到后由 guard 在 drop 时释放。
+pub fn try_acquire(flag: &'static AtomicBool) -> Option<OpGuard> {
+    if flag.swap(true, Ordering::SeqCst) {
+        None
+    } else {
+        Some(OpGuard(flag))
+    }
+}
+
+pub fn try_begin_exclusive_op() -> Option<OpGuard> {
+    try_acquire(&EXCLUSIVE_OP_FLAG)
+}
+
 pub struct Operations;
 
 impl Operations {
@@ -674,5 +697,16 @@ mod tests {
     #[test]
     fn test_timeout_short_is_reasonable() {
         assert_eq!(TIMEOUT_SHORT.as_secs(), 10);
+    }
+
+    static TEST_FLAG: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn test_try_acquire_single_holder_and_release() {
+        let first = try_acquire(&TEST_FLAG).expect("首次应拿到锁");
+        assert!(try_acquire(&TEST_FLAG).is_none(), "持锁期间不应再拿到");
+        drop(first);
+        let second = try_acquire(&TEST_FLAG).expect("释放后应可再取");
+        drop(second);
     }
 }
