@@ -206,7 +206,24 @@ impl AcmeManager {
         }
 
         let url = acme_sh_download_url();
-        let output = run_command("curl", &["-fsSL", &url], &[]).await?;
+        let max_filesize = ACME_SH_MAX_ARCHIVE_BYTES.to_string();
+        let output = run_command(
+            "curl",
+            &[
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "3",
+                "--max-filesize",
+                &max_filesize,
+                &url,
+            ],
+            &[],
+        )
+        .await?;
         let archive = output.stdout;
         let limit = usize::try_from(ACME_SH_MAX_ARCHIVE_BYTES).unwrap_or(usize::MAX);
         if archive.is_empty() {
@@ -221,20 +238,21 @@ impl AcmeManager {
         let archive_path = directory.path().join("acme.sh.zip");
         fs::write(&archive_path, &archive).context("failed to write acme.sh archive")?;
         let script = extract_acme_sh_archive(&archive_path, directory.path())?;
-        let script = script
-            .to_str()
-            .context("acme.sh extracted path is not valid UTF-8")?;
+        let root = script
+            .parent()
+            .context("acme.sh extracted path has no parent directory")?;
 
-        run_command(
+        run_command_in_dir(
             "sh",
-            &[script, "--install", "--nocron", "--home", acme::HOME],
+            &["./acme.sh", "--install", "--nocron", "--home", acme::HOME],
             &[],
+            root,
         )
         .await?;
         if !Path::new(acme::BIN).is_file() {
             bail!("ACME installer completed without creating {}", acme::BIN);
         }
-        run_command(acme::BIN, &["--install-cronjob"], &[]).await?;
+        run_command(acme::BIN, &["--install-cronjob", "--home", acme::HOME], &[]).await?;
         tighten_acme_permissions()?;
         Ok(PathBuf::from(acme::BIN))
     }
@@ -593,11 +611,14 @@ fn extract_acme_sh_archive(archive: &Path, destination: &Path) -> Result<PathBuf
 fn find_acme_sh_script(root: &Path) -> Option<PathBuf> {
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).ok()? {
-            let path = entry.ok()?.path();
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.file_name().is_some_and(|name| name == "acme.sh") {
+            } else if path.file_name().is_some_and(|name| name == "acme.sh") && path.is_file() {
                 return Some(path);
             }
         }
@@ -785,6 +806,33 @@ async fn run_command(program: &str, args: &[&str], environment: &[(&str, &str)])
         &stripped_env,
         COMMAND_TIMEOUT,
         is_acme_program(program),
+        None,
+    )
+    .await
+}
+
+async fn run_command_in_dir(
+    program: &str,
+    args: &[&str],
+    environment: &[(&str, &str)],
+    dir: &Path,
+) -> Result<Output> {
+    let owned_env: Vec<(String, String)> = environment
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let stripped_env: Vec<String> = DNS_CREDENTIAL_VARS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    run_command_inner(
+        program,
+        args,
+        owned_env,
+        &stripped_env,
+        COMMAND_TIMEOUT,
+        is_acme_program(program),
+        Some(dir),
     )
     .await
 }
@@ -810,6 +858,7 @@ async fn run_command_with_timeout(
         &stripped_env,
         timeout,
         is_acme_program(program),
+        None,
     )
     .await
 }
@@ -821,6 +870,7 @@ async fn run_command_inner(
     strip_vars: &[String],
     timeout: Duration,
     is_acme_program: bool,
+    current_dir: Option<&Path>,
 ) -> Result<Output> {
     #[cfg(target_os = "linux")]
     let process_token = process_token();
@@ -842,6 +892,9 @@ async fn run_command_inner(
         command.args(args);
         command
     };
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1942,6 +1995,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             true,
+            None,
         )
         .await
         .unwrap();
@@ -1960,6 +2014,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             true,
+            None,
         )
         .await
         .unwrap_err();
@@ -1982,6 +2037,7 @@ mod tests {
             &[],
             Duration::from_secs(1),
             false,
+            None,
         )
         .await
         .unwrap();
