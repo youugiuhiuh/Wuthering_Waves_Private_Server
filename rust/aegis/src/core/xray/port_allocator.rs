@@ -703,7 +703,7 @@ mod tests {
     }
 
     /// allocate 与 release 并发时，读-改-写不得互相覆盖：文件必须是合法 JSON，
-    /// 且条目总数与并发前一致、已分配的端口不丢失、无重复。
+    /// 两个并发 allocate 不得拿到同一主端口，且结果等于某个串行化顺序。
     ///
     /// 不断言“已释放端口不复活”——并发下 allocate 可以合法地复用刚释放的最低端口。
     #[tokio::test]
@@ -724,6 +724,7 @@ mod tests {
         released.unwrap();
         let allocated_a = allocated_a.unwrap().0;
         let allocated_b = allocated_b.unwrap().0;
+        assert_ne!(allocated_a, allocated_b, "并发 allocate 复用了同一主端口");
 
         let data = load_port_alloc_at(&path)
             .await
