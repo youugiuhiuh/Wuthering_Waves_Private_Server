@@ -1,7 +1,86 @@
 use super::firewalld::FirewalldClient;
 use super::ufw::UfwClient;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::Write;
+use std::path::Path;
+
+/// 账本路径需要与 `crate::core::paths` 里其它 aegis 状态文件放在一起。
+pub const OWNED_RULES_PATH: &str = "/etc/wwps/aegis/firewall_owned.json";
+
+/// 串行化账本的 load-modify-save，避免并发记账互相覆盖。
+static OWNED_RULES_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
+
+/// 一条由本程序写入防火墙的规则。单端口用 `start == end` 表示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OwnedRule {
+    pub start: u16,
+    pub end: u16,
+}
+
+/// 读取账本。文件不存在视为空账本；内容损坏返回 `Err`，调用方必须据此放弃清理。
+pub fn load_owned_at(path: &Path) -> Result<Vec<OwnedRule>> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .with_context(|| format!("解析防火墙账本失败: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("读取防火墙账本失败: {}", path.display())),
+    }
+}
+
+/// 原子写入账本：同目录临时文件 + `sync_all` + rename。
+pub fn save_owned_at(path: &Path, rules: &[OwnedRule]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("创建防火墙账本目录失败: {}", parent.display()))?;
+
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("创建防火墙账本临时文件失败: {}", parent.display()))?;
+    serde_json::to_writer(&mut tmp, rules).context("序列化防火墙账本失败")?;
+    tmp.flush().context("写入防火墙账本失败")?;
+    tmp.as_file().sync_all().context("同步防火墙账本失败")?;
+    tmp.persist(path)
+        .map_err(|e| e.error)
+        .with_context(|| format!("替换防火墙账本失败: {}", path.display()))?;
+    Ok(())
+}
+
+/// 记账。重复的 `(start, end)` 只保留一条。
+pub async fn record_owned_at(path: &Path, rule: OwnedRule) -> Result<()> {
+    let _guard = OWNED_RULES_LOCK.lock().await;
+    let mut rules = load_owned_at(path)?;
+    if rules.contains(&rule) {
+        return Ok(());
+    }
+    rules.push(rule);
+    save_owned_at(path, &rules)
+}
+
+/// 销账。
+pub async fn forget_owned_at(path: &Path, rule: OwnedRule) -> Result<()> {
+    let _guard = OWNED_RULES_LOCK.lock().await;
+    let mut rules = load_owned_at(path)?;
+    let before = rules.len();
+    rules.retain(|r| *r != rule);
+    if rules.len() == before {
+        return Ok(());
+    }
+    save_owned_at(path, &rules)
+}
+
+/// 返回 `start` 不在 `desired` 中的账本条目。范围条目按 `start` 判定。
+pub fn stale_owned(owned: &[OwnedRule], desired: &HashSet<u16>) -> Vec<OwnedRule> {
+    owned
+        .iter()
+        .copied()
+        .filter(|rule| !desired.contains(&rule.start))
+        .collect()
+}
 
 #[derive(Debug, PartialEq)]
 pub enum FirewallBackend {
@@ -109,6 +188,11 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::record_owned(OwnedRule {
+            start: port,
+            end: port,
+        })
+        .await;
         Ok(())
     }
 
@@ -118,6 +202,11 @@ impl FirewallManager {
             Some(FirewallBackend::Firewalld) => FirewalldClient::add_port(port, "udp").await?,
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::record_owned(OwnedRule {
+            start: port,
+            end: port,
+        })
+        .await;
         Ok(())
     }
 
@@ -133,6 +222,11 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::forget_owned(OwnedRule {
+            start: port,
+            end: port,
+        })
+        .await;
         Ok(())
     }
 
@@ -162,6 +256,7 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::record_owned(OwnedRule { start, end }).await;
         Ok(())
     }
 
@@ -177,6 +272,7 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::record_owned(OwnedRule { start, end }).await;
         Ok(())
     }
 
@@ -190,6 +286,7 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::forget_owned(OwnedRule { start, end }).await;
         Ok(())
     }
 
@@ -205,13 +302,118 @@ impl FirewallManager {
             }
             None => anyhow::bail!("未检测到支持的防火墙后端 (ufw 或 firewalld)"),
         }
+        Self::forget_owned(OwnedRule { start, end }).await;
         Ok(())
+    }
+
+    /// 记账失败不影响防火墙主操作，只留下告警。
+    async fn record_owned(rule: OwnedRule) {
+        if let Err(e) = record_owned_at(Path::new(OWNED_RULES_PATH), rule).await {
+            log::warn!("防火墙账本: 记录 {}-{} 失败: {}", rule.start, rule.end, e);
+        }
+    }
+
+    async fn forget_owned(rule: OwnedRule) {
+        if let Err(e) = forget_owned_at(Path::new(OWNED_RULES_PATH), rule).await {
+            log::warn!(
+                "防火墙账本: 删除 {}-{} 记录失败: {}",
+                rule.start,
+                rule.end,
+                e
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    fn rule(start: u16, end: u16) -> OwnedRule {
+        OwnedRule { start, end }
+    }
+
+    #[test]
+    fn test_stale_owned_never_includes_unrecorded_port() {
+        let desired = HashSet::new();
+        let owned = vec![rule(443, 443)];
+        let stale = stale_owned(&owned, &desired);
+        assert_eq!(stale, vec![rule(443, 443)]);
+        assert!(!stale.iter().any(|r| r.start == 2222 || r.end == 2222));
+    }
+
+    #[test]
+    fn test_stale_owned_single_port_without_config() {
+        let owned = vec![rule(20001, 20001)];
+        assert_eq!(
+            stale_owned(&owned, &HashSet::new()),
+            vec![rule(20001, 20001)]
+        );
+    }
+
+    #[test]
+    fn test_stale_owned_single_port_kept_when_desired() {
+        let owned = vec![rule(20001, 20001)];
+        let desired = HashSet::from([20001]);
+        assert!(stale_owned(&owned, &desired).is_empty());
+    }
+
+    #[test]
+    fn test_stale_owned_range_kept_when_start_desired() {
+        let owned = vec![rule(30000, 30099)];
+        let desired = HashSet::from([30000]);
+        assert!(stale_owned(&owned, &desired).is_empty());
+    }
+
+    #[test]
+    fn test_load_owned_at_missing_file_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/firewall_owned.json");
+        assert!(load_owned_at(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_load_owned_at_corrupt_file_is_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("firewall_owned.json");
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(load_owned_at(&path).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_record_owned_at_dedupes_and_forget_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/aegis/firewall_owned.json");
+
+        record_owned_at(&path, rule(20001, 20001)).await.unwrap();
+        record_owned_at(&path, rule(20001, 20001)).await.unwrap();
+        record_owned_at(&path, rule(30000, 30099)).await.unwrap();
+        assert_eq!(
+            load_owned_at(&path).unwrap(),
+            vec![rule(20001, 20001), rule(30000, 30099)]
+        );
+
+        forget_owned_at(&path, rule(20001, 20001)).await.unwrap();
+        assert_eq!(load_owned_at(&path).unwrap(), vec![rule(30000, 30099)]);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_record_owned_at_keeps_all_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("firewall_owned.json");
+
+        let mut set = tokio::task::JoinSet::new();
+        for port in 20000..20016u16 {
+            let path = path.clone();
+            set.spawn(async move { record_owned_at(&path, rule(port, port)).await });
+        }
+        while let Some(result) = set.join_next().await {
+            result.unwrap().unwrap();
+        }
+
+        assert_eq!(load_owned_at(&path).unwrap().len(), 16);
+    }
 
     #[test]
     fn test_firewall_backend_variants() {

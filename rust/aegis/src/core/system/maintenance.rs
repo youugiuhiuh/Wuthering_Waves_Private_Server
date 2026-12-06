@@ -727,7 +727,18 @@ impl MaintenanceManager {
     }
 
     pub async fn sync_firewall_with_configs() -> Result<()> {
+        use crate::core::security::firewall::{self, FirewallManager};
         use std::collections::HashSet;
+
+        // 账本读不到（缺失视为空）或损坏时绝不删除任何端口。
+        let owned = match firewall::load_owned_at(std::path::Path::new(firewall::OWNED_RULES_PATH))
+        {
+            Ok(owned) => owned,
+            Err(e) => {
+                log::warn!("防火墙端口同步: 读取账本失败，跳过清理: {}", e);
+                return Ok(());
+            }
+        };
 
         let xray_ports = crate::core::xray::ConfigManager::collect_all_ports()
             .await
@@ -740,13 +751,9 @@ impl MaintenanceManager {
         let mut required: HashSet<u16> = HashSet::new();
         required.extend(xray_ports);
         required.extend(singbox_ports);
-        required.insert(22); // SSH
 
-        let current = crate::core::security::firewall::FirewallManager::list_allowed_ports()
-            .await
-            .unwrap_or_default();
-
-        let stale: HashSet<u16> = current.difference(&required).copied().collect();
+        // 只清理账本里我们自己开过、且已不在配置中的规则。
+        let stale = firewall::stale_owned(&owned, &required);
 
         if stale.is_empty() {
             log::info!("防火墙端口同步: 无需清理");
@@ -754,26 +761,36 @@ impl MaintenanceManager {
         }
 
         log::warn!(
-            "防火墙端口同步: 发现 {} 个过期端口待清理: {:?}",
+            "防火墙端口同步: 发现 {} 条本程序添加的过期规则待清理: {:?}",
             stale.len(),
             stale.iter().take(20).collect::<Vec<_>>()
         );
 
         let mut removed = 0u32;
-        for port in &stale {
-            match crate::core::security::firewall::FirewallManager::remove_port(*port).await {
+        for rule in &stale {
+            let result = if rule.start == rule.end {
+                FirewallManager::remove_port(rule.start).await
+            } else {
+                FirewallManager::remove_port_range(rule.start, rule.end).await
+            };
+            match result {
                 Ok(()) => {
                     removed += 1;
-                    log::info!("防火墙: 已移除过期端口 {}", port);
+                    log::info!("防火墙: 已移除过期规则 {}-{}", rule.start, rule.end);
                 }
                 Err(e) => {
-                    log::warn!("防火墙: 移除端口 {} 失败: {}", port, e);
+                    log::warn!(
+                        "防火墙: 移除过期规则 {}-{} 失败: {}",
+                        rule.start,
+                        rule.end,
+                        e
+                    );
                 }
             }
         }
 
         log::info!(
-            "防火墙端口同步完成: 移除 {} / {} 个过期端口",
+            "防火墙端口同步完成: 移除 {} / {} 条过期规则",
             removed,
             stale.len()
         );
