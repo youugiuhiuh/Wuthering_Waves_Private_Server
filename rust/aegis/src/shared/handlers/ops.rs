@@ -554,20 +554,25 @@ pub async fn run_one_click(
     mode: XhttpDeployMode,
     plan: OneClickTlsPlan,
 ) -> anyhow::Result<()> {
+    let adapter = event.adapter.clone();
+    let target = event.target.clone();
     let Some(_op_guard) = try_begin_exclusive_op() else {
-        event
-            .adapter
-            .answer_callback(
-                &event.target,
-                &event.callback_id,
-                Some(t!("ops.op_busy").into_owned()),
+        // callback 可能已被应答或为空，改为发消息才能可靠触达用户。
+        if let Err(e) = adapter
+            .send_message(
+                &target,
+                MessageContent {
+                    text: t!("ops.op_busy").into_owned(),
+                    markup: None,
+                },
             )
-            .await?;
+            .await
+        {
+            log::warn!("发送并发忙碌提示失败: {}", e);
+        }
         return Ok(());
     };
 
-    let adapter = event.adapter.clone();
-    let target = event.target.clone();
     let msg_id = event.msg_id.clone();
 
     let (tx, _update_task) =
