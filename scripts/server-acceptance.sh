@@ -6,18 +6,18 @@
 # 用法:
 #   sudo bash scripts/server-acceptance.sh                # 只跑 smoke，不动服务/防火墙
 #   sudo bash scripts/server-acceptance.sh --injection    # 追加 6 项账本故障注入
-#   sudo bash scripts/server-acceptance.sh --injection --no-restart
+#   sudo bash scripts/server-acceptance.sh --injection --service wwps-aegis
 #   sudo bash scripts/server-acceptance.sh --service wwps-aegis
 #
 #   AEGIS_BIN=/path/to/aegis 覆盖二进制路径（默认 /etc/wwps/aegis/aegis）
 #
 # 风险（仅 --injection）:
-#   - 会重启 wwps-aegis（默认；--no-restart 可跳过，但只适用于已知刚重启过的场景）
+#   - 会重启 wwps-aegis（--no-restart 不能与 --injection 同用）
 #   - 会临时删除/改写 /etc/wwps/aegis/firewall_owned.json，并增删 24444 与
 #     24000-24009/udp 防火墙端口；退出时 trap 恢复账本并移除这些测试端口
 #   - 需要 firewalld 正在运行；不满足时 injection 整体 SKIP，不算失败
 #
-# 退出码: 0 = 全部通过/跳过；1 = 存在 FAIL。
+# 退出码: 0 = 全部通过/跳过；1 = 存在 FAIL；2 = 参数组合非法。
 #
 # set -u 但不用 set -e：单项失败要继续跑完，最后统一汇总。
 
@@ -40,7 +40,7 @@ FAIL=0
 SKIP=0
 
 TMPDIR="$(mktemp -d)"
-BACKUP="/tmp/firewall_owned.json.bak.$$"
+BACKUP=""
 HAD_LEDGER=0
 BACKUP_READY=0
 TEST_PORTS_ADDED=0
@@ -58,18 +58,18 @@ usage() {
 用法:
   sudo bash scripts/server-acceptance.sh                # 只跑 smoke，不动服务/防火墙
   sudo bash scripts/server-acceptance.sh --injection    # 追加 6 项账本故障注入
-  sudo bash scripts/server-acceptance.sh --injection --no-restart
+  sudo bash scripts/server-acceptance.sh --injection --service wwps-aegis
   sudo bash scripts/server-acceptance.sh --service wwps-aegis
 
   AEGIS_BIN=/path/to/aegis 覆盖二进制路径（默认 /etc/wwps/aegis/aegis）
 
 风险（仅 --injection）:
-  - 会重启 wwps-aegis（默认；--no-restart 可跳过，但只适用于已知刚重启过的场景）
+  - 会重启 wwps-aegis（--no-restart 不能与 --injection 同用）
   - 会临时删除/改写 /etc/wwps/aegis/firewall_owned.json，并增删 24444 与
     24000-24009/udp 防火墙端口；退出时 trap 恢复账本并移除这些测试端口
   - 需要 firewalld 正在运行；不满足时 injection 整体 SKIP，不算失败
 
-退出码: 0 = 全部通过/跳过；1 = 存在 FAIL。
+退出码: 0 = 全部通过/跳过；1 = 存在 FAIL；2 = 参数组合非法。
 EOF
 }
 
@@ -88,6 +88,17 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# injection 只对 wwps-aegis 有意义：账本同步属于 aegis，其他服务没有该账本。
+if [ "$DO_INJECTION" = 1 ] && [ "$SERVICE" != "wwps-aegis" ]; then
+    echo "--injection 仅支持 --service wwps-aegis（当前: $SERVICE）" >&2
+    exit 2
+fi
+# --no-restart 与 --injection 组合会让账本变更不生效，产生假 PASS/假 FAIL。
+if [ "$DO_INJECTION" = 1 ] && [ "$NO_RESTART" = 1 ]; then
+    echo "--injection 不能与 --no-restart 同时使用" >&2
+    exit 2
+fi
+
 # 恢复失败时保留备份，宁可留下 .bak 也不能丢账本。
 restore_ledger() {
     if [ "$HAD_LEDGER" = 1 ]; then
@@ -97,7 +108,7 @@ restore_ledger() {
     else
         rm -f "$LEDGER"
     fi
-    rm -f "$BACKUP"
+    [ -n "$BACKUP" ] && rm -f "$BACKUP"
     return 0
 }
 
@@ -105,10 +116,8 @@ cleanup() {
     if [ "$TEST_PORTS_ADDED" = 1 ]; then
         command -v firewall-cmd >/dev/null 2>&1 && {
             for spec in "${TEST_PORT}/tcp" "${TEST_PORT}/udp" "$RANGE_SPEC"; do
-                firewall-cmd --permanent --remove-port="$spec" >/dev/null 2>&1 || true
                 firewall-cmd --remove-port="$spec" >/dev/null 2>&1 || true
             done
-            firewall-cmd --reload >/dev/null 2>&1 || true
         }
     fi
 
@@ -137,10 +146,13 @@ json_valid() {
 }
 
 print_checks() {
+    # 先缓存 stdin：解析失败回退时 stdin 已被读空，必须用变量兜底。
+    local input
+    input="$(cat)"
     case "$JSON_PARSER" in
-        jq) jq -c '.checks // .' 2>/dev/null || cat ;;
-        python3) python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("checks", d), ensure_ascii=False))' 2>/dev/null || cat ;;
-        *) cat ;;
+        jq) printf '%s' "$input" | jq -c '.checks // .' 2>/dev/null || printf '%s\n' "$input" ;;
+        python3) printf '%s' "$input" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("checks", d), ensure_ascii=False))' 2>/dev/null || printf '%s\n' "$input" ;;
+        *) printf '%s\n' "$input" ;;
     esac
 }
 
@@ -157,6 +169,9 @@ list_ports() { firewall-cmd --list-ports 2>/dev/null; }
 snapshot_ports() { list_ports | tr ' ' '\n' | sed '/^$/d' | sort > "$1"; }
 
 has_port() { list_ports | tr ' ' '\n' | grep -qx "$1"; }
+
+# --query-port 存在返回 0，不存在返回 1；用于避免删除别人的真实规则。
+port_exists() { firewall-cmd --query-port="$1" >/dev/null 2>&1; }
 
 do_restart() {
     if [ "$NO_RESTART" = 1 ]; then
@@ -203,17 +218,20 @@ run_smoke() {
         return
     fi
 
-    local out rc
-    out="$("$AEGIS_BIN" --status --json 2>&1)"
+    local out rc err
+    err="$TMPDIR/status.err"
+    out="$("$AEGIS_BIN" --status --json 2>"$err")"
     rc=$?
     if [ "$rc" -eq 0 ] && printf '%s' "$out" | json_valid; then
         pass "--status --json 可解析（$JSON_PARSER）"
     else
         fail "--status --json 失败或无法解析（exit=$rc）"
         printf '%s\n' "$out" | head -20 | sed 's/^/      /'
+        if [ -s "$err" ]; then sed 's/^/      stderr: /' "$err" | head -20; fi
     fi
 
-    out="$("$AEGIS_BIN" --doctor --json 2>&1)"
+    err="$TMPDIR/doctor.err"
+    out="$("$AEGIS_BIN" --doctor --json 2>"$err")"
     rc=$?
     if [ "$rc" -eq 0 ] && printf '%s' "$out" | json_valid; then
         pass "--doctor --json exit=0 且可解析"
@@ -221,6 +239,7 @@ run_smoke() {
         fail "--doctor --json exit=$rc（期望 0）"
         info "checks:"
         printf '%s' "$out" | print_checks | head -40 | sed 's/^/      /'
+        if [ -s "$err" ]; then sed 's/^/      stderr: /' "$err" | head -20; fi
     fi
 }
 
@@ -237,10 +256,8 @@ add_test_ports() {
 remove_test_ports() {
     local spec
     for spec in "${TEST_PORT}/tcp" "${TEST_PORT}/udp" "$RANGE_SPEC"; do
-        firewall-cmd --permanent --remove-port="$spec" >/dev/null 2>&1 || true
         firewall-cmd --remove-port="$spec" >/dev/null 2>&1 || true
     done
-    firewall-cmd --reload >/dev/null 2>&1 || true
     TEST_PORTS_ADDED=0
 }
 
@@ -259,10 +276,23 @@ run_injection() {
         skip "二进制不可执行，injection 全部跳过"
         return
     fi
-    if [ "$NO_RESTART" = 1 ]; then
-        info "注意：--no-restart 下账本变更不会生效，断言可能无意义"
+
+    # 测试端口若已存在，说明可能是真实规则；整体 SKIP，绝不删除别人的规则。
+    local conflict="" sync_out sync_rc
+    for spec in "${TEST_PORT}/tcp" "${TEST_PORT}/udp" "$RANGE_SPEC"; do
+        if port_exists "$spec"; then
+            conflict="${conflict:+$conflict, }$spec"
+        fi
+    done
+    if [ -n "$conflict" ]; then
+        skip "测试端口已存在（$conflict），injection 全部跳过"
+        return
     fi
 
+    BACKUP="$(mktemp "$TMPDIR/firewall_owned.json.bak.XXXXXX")" || {
+        fail "创建账本备份文件失败"
+        return
+    }
     if [ -f "$LEDGER" ]; then
         HAD_LEDGER=1
         if ! cp -a "$LEDGER" "$BACKUP"; then
@@ -275,17 +305,21 @@ run_injection() {
 
     # 2. 删除账本 + restart：不得删除任何现有端口
     snapshot_ports "$TMPDIR/ports.before"
-    rm -f "$LEDGER"
-    if ! do_restart; then
-        fail "删除账本后重启失败"
-        return
-    fi
-    snapshot_ports "$TMPDIR/ports.after"
-    if diff -u "$TMPDIR/ports.before" "$TMPDIR/ports.after" > "$TMPDIR/ports.diff"; then
-        pass "删除账本 + restart：端口列表不变"
+    if [ ! -s "$TMPDIR/ports.before" ]; then
+        skip "端口快照为空（firewalld 未返回端口），跳过“删除账本”步骤"
     else
-        fail "删除账本 + restart：端口列表发生变化"
-        head -20 "$TMPDIR/ports.diff" | sed 's/^/      /'
+        rm -f "$LEDGER"
+        if ! do_restart; then
+            fail "删除账本后重启失败"
+            return
+        fi
+        snapshot_ports "$TMPDIR/ports.after"
+        if diff -u "$TMPDIR/ports.before" "$TMPDIR/ports.after" > "$TMPDIR/ports.diff"; then
+            pass "删除账本 + restart：端口列表不变"
+        else
+            fail "删除账本 + restart：端口列表发生变化"
+            head -20 "$TMPDIR/ports.diff" | sed 's/^/      /'
+        fi
     fi
 
     add_test_ports
@@ -322,6 +356,19 @@ run_injection() {
 
     # 5. 单端口记账 + restart：24444 tcp/udp 被清理，账本变 []
     printf '[{"start":%d,"end":%d}]' "$TEST_PORT" "$TEST_PORT" > "$LEDGER"
+
+    # 5a. --sync-firewall dry-run：此时账本恰有 1 条过期规则；只报告，不修改。
+    sync_out="$("$AEGIS_BIN" --sync-firewall 2>"$TMPDIR/sync.err")"
+    sync_rc=$?
+    if [ "$sync_rc" -eq 0 ] \
+        && printf '%s' "$sync_out" | grep -q 'stale: 1 条' \
+        && printf '%s' "$sync_out" | grep -q 'dry-run: 未做任何修改'; then
+        pass "--sync-firewall dry-run：报告 stale: 1 条 且未做修改"
+    else
+        fail "--sync-firewall dry-run 未按预期报告（exit=$sync_rc，期望 stale: 1 条 且未修改）"
+        printf '%s\n' "$sync_out" | head -20 | sed 's/^/      /'
+    fi
+
     if ! do_restart; then
         fail "单端口账本后重启失败"
         return
