@@ -18,6 +18,12 @@ use std::process::Command;
 /// 运行 `aegis --generate-totp-secret` 并检查 stdout 仅有一行、且为合法 base32，且不含 "Binary Integrity Hash"。
 #[test]
 fn cli_generate_totp_secret_stdout_is_single_base32_line() {
+    // --generate-totp-secret 现在要求 root；CI 以非 root 运行时跳过。
+    // SAFETY: geteuid 无参数、无副作用，只读取调用进程的 euid。
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skip: --generate-totp-secret 需要 root");
+        return;
+    }
     let bin = env!("CARGO_BIN_EXE_aegis");
     let output = Command::new(bin)
         .arg("--generate-totp-secret")
