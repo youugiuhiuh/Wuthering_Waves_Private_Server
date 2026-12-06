@@ -26,30 +26,33 @@ fn truncate_output(s: &str, max_len: usize) -> String {
     }
 }
 
-/// Which listener protocol a `netstat` probe should count as "in use".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PortProbe {
-    Both,
-    Tcp,
-    Udp,
+/// Whether `port` can be bound for TCP right now.
+///
+/// shortcut: one bind attempt, no retry loop — retrying while other probes hold
+/// the port would stall port allocation. Upgrade if spurious bind errors appear.
+fn tcp_port_available(port: u16) -> bool {
+    match std::net::TcpListener::bind(("0.0.0.0", port)) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
+        Err(e) => {
+            log::warn!("TCP 端口 {} 探测失败，视为可用: {}", port, e);
+            true
+        }
+    }
 }
 
-/// Whether `netstat` output lists `port` as in use.
+/// Whether `port` can be bound for UDP right now.
 ///
-/// `PortProbe::Both` keeps the original `is_port_available` semantics: any
-/// `:<port>` occurrence (TCP or UDP) counts. `Tcp`/`Udp` restrict the match to
-/// `tcp*`/`udp*` rows so the other protocol's listener is ignored.
-fn netstat_port_in_use(output: &str, port: u16, probe: PortProbe) -> bool {
-    let needle = format!(":{}", port);
-    output.lines().any(|line| {
-        let line = line.trim_start();
-        let protocol_matches = match probe {
-            PortProbe::Both => true,
-            PortProbe::Tcp => line.starts_with("tcp"),
-            PortProbe::Udp => line.starts_with("udp"),
-        };
-        protocol_matches && line.contains(&needle)
-    })
+/// shortcut: one bind attempt, no retry loop — same rationale as TCP.
+fn udp_port_available(port: u16) -> bool {
+    match std::net::UdpSocket::bind(("0.0.0.0", port)) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
+        Err(e) => {
+            log::warn!("UDP 端口 {} 探测失败，视为可用: {}", port, e);
+            true
+        }
+    }
 }
 
 async fn run_apt_stage<F>(
@@ -696,25 +699,16 @@ impl MaintenanceManager {
     }
 
     pub async fn is_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-tunlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Both),
-            Err(_) => true,
-        }
+        tcp_port_available(port) && udp_port_available(port)
     }
 
     /// TCP-only probe: a UDP listener (e.g. an H3 node on 443) does not block it.
     pub async fn is_tcp_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-tlnp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Tcp),
-            Err(_) => true,
-        }
+        tcp_port_available(port)
     }
 
     pub async fn is_udp_port_available(port: u16) -> bool {
-        match run_cmd_output("netstat", &["-unlp"], TIMEOUT_SHORT).await {
-            Ok((_, stdout, _)) => !netstat_port_in_use(&stdout, port, PortProbe::Udp),
-            Err(_) => true,
-        }
+        udp_port_available(port)
     }
 
     pub async fn allow_port(port: u16) -> Result<()> {
@@ -1328,57 +1322,45 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    const TCP_ONLY: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
-";
+    #[tokio::test]
+    async fn tcp_port_is_unavailable_when_bound() {
+        let listener = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
 
-    const UDP_ONLY: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
-";
-
-    const BOTH: &str = "\
-Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
-tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1234/xray
-udp        0      0 0.0.0.0:443             0.0.0.0:*                           1234/xray
-";
-
-    #[test]
-    fn netstat_both_probe_port_available_when_any_listener_on_port() {
-        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Both));
-        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Both));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Both));
-    }
-
-    #[test]
-    fn netstat_tcp_probe_port_available_ignores_udp_listener() {
         assert!(
-            !netstat_port_in_use(UDP_ONLY, 443, PortProbe::Tcp),
-            "仅 UDP 监听时 TCP 端口应可用"
+            !MaintenanceManager::is_tcp_port_available(port).await,
+            "TCP 被占用时 TCP 探测应报告不可用"
         );
-        assert!(netstat_port_in_use(TCP_ONLY, 443, PortProbe::Tcp));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Tcp));
-    }
-
-    #[test]
-    fn netstat_udp_probe_port_available_ignores_tcp_listener() {
         assert!(
-            !netstat_port_in_use(TCP_ONLY, 443, PortProbe::Udp),
-            "仅 TCP 监听时 UDP 端口应可用"
+            !MaintenanceManager::is_port_available(port).await,
+            "Both 探测要求 TCP 与 UDP 均可用"
         );
-        assert!(netstat_port_in_use(UDP_ONLY, 443, PortProbe::Udp));
-        assert!(netstat_port_in_use(BOTH, 443, PortProbe::Udp));
     }
 
-    #[test]
-    fn netstat_free_port_available_for_every_probe() {
-        for probe in [PortProbe::Both, PortProbe::Tcp, PortProbe::Udp] {
-            assert!(
-                !netstat_port_in_use(BOTH, 8443, probe),
-                "{probe:?} 未监听端口应可用"
-            );
-        }
+    #[tokio::test]
+    async fn udp_port_is_unavailable_when_bound() {
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+
+        assert!(
+            !MaintenanceManager::is_udp_port_available(port).await,
+            "UDP 被占用时 UDP 探测应报告不可用"
+        );
+        assert!(
+            !MaintenanceManager::is_port_available(port).await,
+            "Both 探测要求 TCP 与 UDP 均可用"
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_probe_ignores_udp_listener() {
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+
+        assert!(
+            MaintenanceManager::is_tcp_port_available(port).await,
+            "仅 UDP 监听不应阻塞 TCP 探测"
+        );
     }
 
     /// Startup must run the same reconciliation that `reload_core` does.
