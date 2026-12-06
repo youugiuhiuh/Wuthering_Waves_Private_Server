@@ -1394,6 +1394,66 @@ mod tests {
         );
     }
 
+    /// `IPV6_V6ONLY=1` 的监听只占 `[::]:P`，不占 `0.0.0.0:P`；只看 IPv4 的探测
+    /// 会误判端口可用。这里用 libc 直接建 v6-only socket，钉住回归。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn v6only_listener_makes_tcp_port_unavailable() {
+        use std::mem::{size_of, zeroed};
+        use std::os::fd::FromRawFd;
+
+        // SAFETY: 所有指针都指向已初始化的栈上结构；fd 交给 TcpListener 在 drop 时关闭。
+        // 监听必须活到断言之后，所以和 port 一起从 unsafe 块里带出来。
+        let (port, _listener) = unsafe {
+            let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);
+            if fd < 0 {
+                return; // no IPv6 stack in this environment
+            }
+            let one: libc::c_int = 1;
+            if libc::setsockopt(
+                fd,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY,
+                &one as *const _ as *const libc::c_void,
+                size_of::<libc::c_int>() as libc::socklen_t,
+            ) != 0
+            {
+                libc::close(fd);
+                return;
+            }
+
+            let mut addr: libc::sockaddr_in6 = zeroed();
+            addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            addr.sin6_port = 0; // in6addr_any = all-zero address
+            let len = size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+            if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) != 0
+                || libc::listen(fd, 1) != 0
+            {
+                libc::close(fd);
+                return;
+            }
+
+            let mut bound: libc::sockaddr_in6 = zeroed();
+            let mut bound_len = len;
+            if libc::getsockname(
+                fd,
+                &mut bound as *mut _ as *mut libc::sockaddr,
+                &mut bound_len,
+            ) != 0
+            {
+                libc::close(fd);
+                return;
+            }
+            let port = u16::from_be(bound.sin6_port);
+            (port, std::net::TcpListener::from_raw_fd(fd))
+        };
+
+        assert!(
+            !MaintenanceManager::is_tcp_port_available(port).await,
+            "IPv6-only 监听也应让 TCP 探测报告不可用"
+        );
+    }
+
     /// Startup must run the same reconciliation that `reload_core` does.
     ///
     /// The regression: `reclaim_orphaned_xray_ranges` was hooked only into
