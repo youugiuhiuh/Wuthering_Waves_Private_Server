@@ -20,6 +20,12 @@ struct EncryptedConfig {
 
 #[test]
 fn setup_roundtrip_decrypt_and_totp_manager_succeeds() {
+    // --setup 现在要求 root；CI 以非 root 运行时跳过。
+    // SAFETY: geteuid 无参数、无副作用，只读取调用进程的 euid。
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skip: --setup 需要 root");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let config_dir = dir.path();
     let bin = env!("CARGO_BIN_EXE_aegis");

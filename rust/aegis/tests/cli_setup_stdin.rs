@@ -5,6 +5,12 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn cli_setup_stdin_creates_key_and_config_enc() {
+    // --setup-stdin 现在要求 root；CI 以非 root 运行时跳过。
+    // SAFETY: geteuid 无参数、无副作用，只读取调用进程的 euid。
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skip: --setup-stdin 需要 root");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let config_dir = dir.path();
     let key_path = config_dir.join(".key");

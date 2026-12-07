@@ -49,7 +49,7 @@ impl SingBoxConfigManager {
         Ok(ports)
     }
 
-    fn extract_ports_recursive(
+    pub(crate) fn extract_ports_recursive(
         value: &serde_json::Value,
         ports: &mut std::collections::HashSet<u16>,
     ) {
@@ -84,7 +84,9 @@ impl SingBoxConfigManager {
     /// `batch_hy2_*.json`（`hy2` 而非 `hysteria`），旧代码用 `file.contains("hysteria2")`
     /// 判断会漏掉它们，导致删除时规则/端口从不清理。同时提取**全部** inbound 的主端口——
     /// 一个批量文件含 count 个 inbound，旧代码只取 `inbounds[0]` 会漏释放 count-1 个范围。
-    async fn extract_hysteria2_ports_from_config(path: &str) -> Result<Vec<u16>> {
+    ///
+    /// `pub(crate)`：删除确认页要先把将释放的 hop 段摊给用户看（`shared/handlers/singbox.rs`）。
+    pub(crate) async fn extract_hysteria2_ports_from_config(path: &str) -> Result<Vec<u16>> {
         let content = fs::read_to_string(path).await?;
         let json: Value = serde_json::from_str(&content)?;
 
@@ -206,6 +208,43 @@ impl SingBoxConfigManager {
         }
 
         Ok(())
+    }
+
+    /// 删除显式指定的配置集合，逐个释放 hy2 hop 段；返回真正删掉的条数。
+    ///
+    /// 不存在的路径直接跳过（`remove_file` 失败即不计数）。
+    /// 不重载服务：重载由调用方负责（现状：`shared/handlers/singbox.rs` 删完后 `reload_service`）。
+    pub async fn delete_files_at(paths: &[std::path::PathBuf]) -> usize {
+        Self::delete_files_at_with_alloc(paths, None).await
+    }
+
+    /// 同 [`delete_files_at`]，但端口释放写入指定的分配文件（测试隔离用）。
+    ///
+    /// 顺序约定同 [`delete_specific_configuration_at`]：先删文件、成功后才释放端口。
+    pub(crate) async fn delete_files_at_with_alloc(
+        paths: &[std::path::PathBuf],
+        alloc_file: Option<&Path>,
+    ) -> usize {
+        let mut deleted = 0;
+        let mut has_ipv6: Option<bool> = None;
+
+        for path in paths {
+            let hy2_ports = Self::extract_hysteria2_ports_from_config(&path.to_string_lossy())
+                .await
+                .ok();
+            if fs::remove_file(path).await.is_ok() {
+                deleted += 1;
+                if let Some(ports) = hy2_ports {
+                    if has_ipv6.is_none() {
+                        has_ipv6 = Some(SystemMonitor::get_public_ipv6().await.is_ok());
+                    }
+                    Self::cleanup_hysteria2_ports(ports, has_ipv6.unwrap_or(false), alloc_file)
+                        .await;
+                }
+            }
+        }
+
+        deleted
     }
 
     pub async fn delete_all_configurations() -> Result<usize> {
@@ -884,6 +923,94 @@ mod port_collection_tests {
         assert!(
             !tokio::fs::try_exists(&path).await.unwrap(),
             "配置文件应被删除"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_files_at_removes_only_listed_files() {
+        // Arrange: 3 个待删候选，只传前 2 个
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for name in ["batch_hy2_a.json", "batch_hy2_b.json", "batch_hy2_c.json"] {
+            let path = dir.path().join(name);
+            tokio::fs::write(&path, "{}").await.unwrap();
+            paths.push(path);
+        }
+
+        // Act
+        let deleted = SingBoxConfigManager::delete_files_at(&paths[..2]).await;
+
+        // Assert
+        assert_eq!(deleted, 2, "应只删传入的两个文件");
+        assert!(!tokio::fs::try_exists(&paths[0]).await.unwrap());
+        assert!(!tokio::fs::try_exists(&paths[1]).await.unwrap());
+        assert!(
+            tokio::fs::try_exists(&paths[2]).await.unwrap(),
+            "未传入的第三个文件必须还在"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_files_at_skips_missing_paths_without_touching_others() {
+        // Arrange: 一个存在的文件 + 一个已被别人删掉的路径
+        let dir = tempfile::tempdir().unwrap();
+        let alive = dir.path().join("batch_hy2_alive.json");
+        let bystander = dir.path().join("batch_hy2_bystander.json");
+        let missing = dir.path().join("batch_hy2_already_gone.json");
+        tokio::fs::write(&alive, "{}").await.unwrap();
+        tokio::fs::write(&bystander, "{}").await.unwrap();
+
+        // Act: 不存在的路径应被跳过（不 panic、不返回错误）
+        let deleted = SingBoxConfigManager::delete_files_at(&[missing, alive.clone()]).await;
+
+        // Assert
+        assert_eq!(deleted, 1, "只计入真正删掉的文件");
+        assert!(!tokio::fs::try_exists(&alive).await.unwrap());
+        assert!(
+            tokio::fs::try_exists(&bystander).await.unwrap(),
+            "不存在的路径不得导致误删其他文件"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_files_at_releases_hysteria2_hop_ranges() {
+        // Arrange: 在临时分配文件中锁定 2 个跳跃范围，并写成含 hysteria2 的批量配置
+        let dir = tempfile::tempdir().unwrap();
+        let alloc_path = dir.path().join(".port_alloc");
+        let mut ports = Vec::new();
+        for _ in 0..2 {
+            let (main_port, _) = PortAllocator::allocate_hysteria2_at(&alloc_path)
+                .await
+                .unwrap();
+            ports.push(main_port);
+        }
+        let path = dir.path().join("batch_hy2_hop.json");
+        let json = serde_json::json!({
+            "inbounds": ports
+                .iter()
+                .map(|p| serde_json::json!({"type": "hysteria2", "listen_port": p}))
+                .collect::<Vec<Value>>()
+        });
+        tokio::fs::write(&path, serde_json::to_string(&json).unwrap())
+            .await
+            .unwrap();
+
+        // Act
+        let deleted = SingBoxConfigManager::delete_files_at_with_alloc(
+            std::slice::from_ref(&path),
+            Some(&alloc_path),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(deleted, 1);
+        assert!(!tokio::fs::try_exists(&path).await.unwrap());
+        let data: serde_json::Value =
+            serde_json::from_str(&tokio::fs::read_to_string(&alloc_path).await.unwrap()).unwrap();
+        assert!(
+            data["locked_ranges"].as_array().unwrap().is_empty(),
+            "删除配置后所有 hop 段都应被释放：{:?}",
+            data["locked_ranges"]
         );
     }
 }
