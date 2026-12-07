@@ -1,4 +1,5 @@
 pub(crate) mod commands;
+pub mod config_browser;
 pub(crate) mod destruct;
 pub(crate) mod dispatch;
 pub use dispatch::dispatch_event;
