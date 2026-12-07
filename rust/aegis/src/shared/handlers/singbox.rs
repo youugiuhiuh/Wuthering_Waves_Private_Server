@@ -108,6 +108,19 @@ const GROUP_OLDEST_EXEC_PREFIX: &str = "sny:";
 const GROUP_ALL_CONFIRM_PREFIX: &str = "sg:";
 const GROUP_ALL_EXEC_PREFIX: &str = "sgy:";
 
+/// 上面八个前缀的统一清单，供 `shared/handlers/mod.rs::route_callback` 登记路由：
+/// 漏登记会让点击在「没有任何报错」的情况下被丢弃。
+pub(crate) const DEL_BROWSER_PREFIXES: [&str; 8] = [
+    GROUP_SELECT_PREFIX,
+    GROUP_PAGE_PREFIX,
+    FILE_SELECT_PREFIX,
+    FILE_CONFIRM_PREFIX,
+    GROUP_OLDEST_CONFIRM_PREFIX,
+    GROUP_OLDEST_EXEC_PREFIX,
+    GROUP_ALL_CONFIRM_PREFIX,
+    GROUP_ALL_EXEC_PREFIX,
+];
+
 /// 组内「删最旧 N 个」一次删多少；超出组大小时按组大小收敛（Spec §5.4）。
 const GROUP_OLDEST_BATCH: usize = 10;
 

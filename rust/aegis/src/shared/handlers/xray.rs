@@ -1740,6 +1740,13 @@ async fn handle_cfg_del_exec_count(event: &CallbackEvent) -> HandlerResult {
 /// 「删本组最旧 N 个」的 N（Spec §5.4）。
 const GROUP_BATCH_N: usize = 10;
 
+/// 分组屏 / 组内页 / 单条确认 / 组级删除的 callback 前缀。
+///
+/// `shared/handlers/mod.rs::route_callback` 按这张表登记路由：漏登记一个，点击会
+/// 在「没有任何报错」的情况下被丢弃（`route_callback` 返回 `None`，事件直接结束）。
+pub(crate) const DEL_BROWSER_PREFIXES: [&str; 8] =
+    ["xd:", "xp:", "xf:", "xc:", "xn:", "xny:", "xg:", "xgy:"];
+
 /// 当前列表里的文件路径：名字已在列表里精确命中，所以只需拼回同一目录。
 fn config_path(name: &str) -> PathBuf {
     Path::new(crate::core::paths::xray::CONF_DIR).join(name)

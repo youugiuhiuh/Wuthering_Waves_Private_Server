@@ -56,6 +56,9 @@ pub(crate) fn route_callback(data: &str) -> Option<CallbackRoute> {
         || data == "m_sb_routing"
         || data == "sb_install"
         || data.starts_with("sb_")
+        || singbox::DEL_BROWSER_PREFIXES
+            .iter()
+            .any(|p| data.starts_with(p))
     {
         return Some(CallbackRoute::Singbox);
     }
@@ -105,6 +108,9 @@ pub(crate) fn route_callback(data: &str) -> Option<CallbackRoute> {
         || data.starts_with("cfg_")
         || data.starts_with("m_pq_")
         || data.starts_with("xhttp_domain_")
+        || xray::DEL_BROWSER_PREFIXES
+            .iter()
+            .any(|p| data.starts_with(p))
     {
         return Some(CallbackRoute::Xray);
     }
@@ -312,5 +318,77 @@ mod tests {
     fn test_unknown_callback_is_none() {
         assert_eq!(route_callback("no_such_callback_xyz"), None);
         assert_eq!(route_callback(""), None);
+    }
+
+    /// 回归：删除浏览器的短前缀（`xray`/`singbox` 各自 8 个）曾经漏登记。
+    /// `route_callback` 返回 `None` 时没有任何报错，事件直接结束，
+    /// 表现就是「点分组行没反应」——分组屏能显示，但进去的每一步都是死的。
+    #[test]
+    fn test_delete_browser_callbacks_route() {
+        for prefix in xray::DEL_BROWSER_PREFIXES {
+            assert_eq!(
+                route_callback(&format!("{prefix}xhttp:1")),
+                Some(CallbackRoute::Xray),
+                "xray 删除浏览器前缀未路由: {prefix}"
+            );
+        }
+        for prefix in singbox::DEL_BROWSER_PREFIXES {
+            assert_eq!(
+                route_callback(&format!("{prefix}batch_hy2_1_ab.json")),
+                Some(CallbackRoute::Singbox),
+                "singbox 删除浏览器前缀未路由: {prefix}"
+            );
+        }
+    }
+
+    /// 扫两个 handler 源码里的 `"<prefix>:"` 字面量，每一个都必须能被路由。
+    /// 新增回调前缀但忘了登记时，这条测试直接失败，不用等到线上点了没反应。
+    #[test]
+    fn test_every_handler_callback_prefix_is_routed() {
+        let cases = [
+            (include_str!("xray.rs"), CallbackRoute::Xray),
+            (include_str!("singbox.rs"), CallbackRoute::Singbox),
+        ];
+        for (src, expected) in cases {
+            for prefix in callback_prefix_literals(src) {
+                assert_eq!(
+                    route_callback(&format!("{prefix}payload")),
+                    Some(expected),
+                    "回调前缀未在 route_callback 登记: {prefix}"
+                );
+            }
+        }
+    }
+
+    /// 提取源码里的引号字符串中形如 `xd:` / `sny:` 的短前缀。
+    ///
+    /// 自己扫引号而不是 `split('"')`：后者一旦遇到 `\"` 转义，奇偶就整体错位，
+    /// 后续会以一种看不懂的方式误报。
+    fn callback_prefix_literals(src: &str) -> Vec<String> {
+        let bytes = src.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'"' || (i > 0 && bytes[i - 1] == b'\\') {
+                i += 1;
+                continue;
+            }
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && !(bytes[end] == b'"' && bytes[end - 1] != b'\\') {
+                end += 1;
+            }
+            let candidate = &src[start..end.min(bytes.len())];
+            let is_prefix = (3..=7).contains(&candidate.len())
+                && candidate.ends_with(':')
+                && candidate[..candidate.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if is_prefix {
+                out.push(candidate.to_string());
+            }
+            i = end + 1;
+        }
+        out
     }
 }
