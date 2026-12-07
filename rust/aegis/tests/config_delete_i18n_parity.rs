@@ -65,6 +65,7 @@ const CONFIG_DELETE_KEYS: &[&str] = &[
     "xray.page_overflow",
     "menu.singbox_group_title",
     "menu.singbox_group_row",
+    "menu.singbox_group_row_no_time",
     "menu.singbox_page_title",
     "menu.singbox_page_prev",
     "menu.singbox_page_next",

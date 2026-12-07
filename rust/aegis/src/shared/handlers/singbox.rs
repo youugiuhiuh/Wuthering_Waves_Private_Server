@@ -258,9 +258,14 @@ fn group_rows(grouped: &[(ConfigGroup, Vec<Entry>)]) -> Vec<Vec<InlineButton>> {
         .iter()
         .map(|(group, entries)| {
             let (name, count, latest) = group_row_parts(*group, entries);
+            // 整组都是旧名（无时间戳）时不渲染「最新 —」：那个破折号看着像没做完。
+            let text = if entries.iter().any(|entry| entry.ts.is_some()) {
+                t!("menu.singbox_group_row", "0" => name, "1" => count, "2" => latest)
+            } else {
+                t!("menu.singbox_group_row_no_time", "0" => name, "1" => count)
+            };
             vec![InlineButton {
-                text: t!("menu.singbox_group_row", "0" => name, "1" => count, "2" => latest)
-                    .into_owned(),
+                text: text.into_owned(),
                 data: format!("{GROUP_SELECT_PREFIX}{}", group.key()),
             }]
         })
