@@ -3,7 +3,7 @@ module github.com/youugiuhiuh/Wuthering_Waves_Private_Server/go/installer
 go 1.27.4
 
 require (
-	aead.dev/minisign v0.3.0
+	aead.dev/minisign v0.4.0
 	charm.land/bubbletea/v2 v2.2.0
 	github.com/awnumar/memguard v0.23.0
 	golang.org/x/sys v0.50.0
