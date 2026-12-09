@@ -1,6 +1,6 @@
 module sni_tester
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/dgraph-io/badger/v4 v4.9.6

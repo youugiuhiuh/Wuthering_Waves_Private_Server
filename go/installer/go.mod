@@ -1,6 +1,6 @@
 module github.com/youugiuhiuh/Wuthering_Waves_Private_Server/go/installer
 
-go 1.27.4
+go 1.27.5
 
 require (
 	aead.dev/minisign v0.4.0
