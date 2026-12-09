@@ -65,7 +65,7 @@ libsqlite3-sys = { version = "0.39.1", features = ["bundled"] }
 ruma = { version = "0.18", features = ["unstable-msc3381"] }
 
 [dev-dependencies]
-env_logger = "0.11.12"
+env_logger = "0.11.13"
 serial_test = "4.0.1"
 
 [build-dependencies]
