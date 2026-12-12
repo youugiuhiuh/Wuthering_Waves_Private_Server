@@ -20,7 +20,7 @@ rand = "0.10.4"
 libc = "0.2.191"
 sysinfo = "0.40.5"
 tokio-cron-scheduler = "0.15.1"
-chrono = { version = "0.4.45", features = ["serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
 once_cell = "1.21.4"
 sha2 = "0.11.2"
 hex = "0.4.3"
