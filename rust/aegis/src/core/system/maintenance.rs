@@ -502,12 +502,14 @@ impl MaintenanceManager {
         }
 
         let rule_dir = singbox::RULE_SET_DIR;
+        // 整个更新（准备目录 → 下载 → 转换 → 写 rule-set/*.srs → 清理）必须独占：
+        // 同一进程内的两个任务并发时会互相删掉对方临时目录里的 .db。
+        let _guard = Self::rules_update_guard().await;
         std::fs::create_dir_all(rule_dir).context("创建 rule-set 目录失败")?;
-        // 每次调用使用独立临时目录：GeoUpdate(每周) 与 GeoIpUpdate(每月) 会在
-        // 同一台机上并发进入本函数，共用一个 .update-tmp 时先完成的一方
-        // remove_dir_all 会把另一方正在转换的目录删掉，导致 sing-box
-        // `geoip export -o <dir>/geoip-xx.json` 报 ENOENT
-        // (FATAL open ...geoip-cn.json: no such file or directory)。
+        // 每次调用使用独立临时目录：跨进程并发（如安装在独立进程里跑
+        // ensure_singbox_rule_sets）时，先完成的一方 remove_dir_all 不得
+        // 把另一方正在转换的目录删掉，否则 sing-box 报 ENOENT。
+        // 同进程内的并发已由上面的锁串行化。
         let temp_dir = Self::prepare_update_temp_dir(Path::new(singbox::DIR), std::process::id())?;
         let temp_dir = temp_dir.to_string_lossy().to_string();
 
@@ -564,6 +566,18 @@ impl MaintenanceManager {
         let _ = std::fs::remove_dir_all(&temp_dir);
         progress_callback(1.0, "sing-box 规则集更新完成");
         Self::reload_core().await
+    }
+
+    /// 规则集更新串行化守卫。
+    ///
+    /// GeoUpdate(每周) 与 GeoIpUpdate(每月) 在**同一个进程**里由调度器并发
+    /// 触发，`std::process::id()` 相同，所以 pid 后缀的临时目录不能隔离它们，
+    /// 反而会因为先完成的一方 `remove_dir_all(.update-tmp-<pid>)` 删掉另一方
+    /// 正在被 sing-box `export -f` 读取的 .db 而报 ENOENT。
+    async fn rules_update_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        static RULES_UPDATE_LOCK: once_cell::sync::Lazy<tokio::sync::Mutex<()>> =
+            once_cell::sync::Lazy::new(|| tokio::sync::Mutex::new(()));
+        RULES_UPDATE_LOCK.lock().await
     }
 
     /// 准备本次更新专用的临时目录：先清掉本任务上次的残留，再重新创建。
@@ -1721,6 +1735,40 @@ mod tests {
         MaintenanceManager::prepare_update_temp_dir(base, 11111).unwrap();
         assert!(!a_stale.exists(), "同一任务的旧残留应被清掉");
         assert!(a.exists(), "重入后目录必须重新创建");
+    }
+
+    /// 回归测试：GeoUpdate(每周) 与 GeoIpUpdate(每月) 由**同一个 aegis 进程**的
+    /// 调度器并发执行，`std::process::id()` 相同，pid 后缀的临时目录并不能隔离它们。
+    /// 必须串行化：否则先完成的一方 `remove_dir_all(.update-tmp-<pid>)` 会删掉
+    /// 另一方正在被 sing-box `export -f` 读取的 .db，并同时写同一个 rule-set/*.srs。
+    #[tokio::test]
+    async fn test_rules_update_guard_serializes_concurrent_updates() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            handles.push(tokio::spawn(async move {
+                let _guard = MaintenanceManager::rules_update_guard().await;
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "并发更新必须被串行化，否则会互相删除临时目录里的 .db 并写坏 rule-set"
+        );
     }
 
     #[tokio::test]
