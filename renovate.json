@@ -39,6 +39,14 @@
       "automergeStrategy": "squash"
     },
     {
+      "description": "锁文件维护：全量刷新传递依赖，靠 required check 兜底后自动合并",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "automerge": true,
+      "platformAutomerge": true,
+      "automergeType": "pr",
+      "automergeStrategy": "squash"
+    },
+    {
       "description": "GitHub Actions 自身更新：分组为一个 PR，与旧 dependabot.yml 行为一致",
       "matchManagers": ["github-actions"],
       "groupName": "github-actions",
