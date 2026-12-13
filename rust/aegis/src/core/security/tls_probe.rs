@@ -89,12 +89,11 @@ async fn rustls_handshake(
         .context("TLS probe connect timeout")?
         .with_context(|| format!("TLS probe connect failed to {}", addr))?;
 
-    let config =
-        ClientConfig::builder_with_provider(Arc::new(ring_provider()))
-            .with_safe_default_protocol_versions()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-            .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
+        .with_no_client_auth();
 
     let server_name =
         ServerName::try_from(domain).with_context(|| format!("invalid DNS name: {}", domain))?;
