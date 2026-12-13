@@ -19,7 +19,7 @@
 
   "rebaseWhen": "auto",
   "lockFileMaintenance": {
-    "enabled": false
+    "enabled": true
   },
 
   "enabledManagers": ["cargo", "gomod", "github-actions"],
@@ -57,7 +57,7 @@
   ],
 
   "vulnerabilityAlerts": {
-    "enabled": false
+    "prConcurrentLimit": 5
   },
 
   "ignorePaths": [
