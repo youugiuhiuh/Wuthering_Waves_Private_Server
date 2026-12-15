@@ -117,6 +117,8 @@ impl ConfigManager {
 
         let probe = port_policy(alpn);
 
+        let (decryption, encryption) = ConfigManager::generate_vless_encryption_keys().await?;
+
         let mut rng = rand::make_rng::<StdRng>();
         let mut links = Vec::new();
         let mut batch_configs = Vec::new();
@@ -159,7 +161,16 @@ impl ConfigManager {
             let path = ConfigManager::generate_random_path();
 
             let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
-                i, port, &uuid, domain, certs, ip_version, &path, alpn,
+                i,
+                port,
+                &uuid,
+                domain,
+                certs,
+                ip_version,
+                &path,
+                alpn,
+                &decryption,
+                &encryption,
             );
 
             batch_configs.push(config);
@@ -204,6 +215,9 @@ mod tests {
     use crate::core::types::{DnsProvider, IpVersion};
     use crate::core::xray::config::{ConfigManager, XhttpAlpn};
 
+    const TEST_DECRYPTION: &str = "testdecryptionkey";
+    const TEST_ENCRYPTION: &str = "testencryptionkey";
+
     #[test]
     fn port_policy_matches_alpn_transport() {
         assert_eq!(super::port_policy(XhttpAlpn::H2), super::PortProbe::Tcp);
@@ -224,10 +238,15 @@ mod tests {
             &certs,
             IpVersion::IPv4,
             "/xhttp_test",
+            TEST_DECRYPTION,
+            TEST_ENCRYPTION,
         );
         assert_eq!(config["port"], 2053);
+        assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
         assert!(link.contains("security=tls"));
         assert!(link.contains("host=example%2Ecom"));
+        assert!(link.contains("encryption=testencryptionkey"));
+        assert!(!link.contains("encryption=none"));
     }
 
     /// Cloudflare 只建 443 一个节点。
@@ -253,8 +272,19 @@ mod tests {
                 &certs,
                 IpVersion::IPv4,
                 "/cdn_test",
+                TEST_DECRYPTION,
+                TEST_ENCRYPTION,
             );
             assert_eq!(config["port"], port, "port mismatch for index {i}");
+            assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
+            assert!(
+                link.contains("encryption=testencryptionkey"),
+                "link missing encryption for port {port}"
+            );
+            assert!(
+                !link.contains("encryption=none"),
+                "link should not use encryption=none for port {port}"
+            );
             assert!(
                 link.contains("security=tls"),
                 "link missing tls for port {port}"

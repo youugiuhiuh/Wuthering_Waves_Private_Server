@@ -464,6 +464,7 @@ impl ConfigManager {
         certs: &CertPaths,
         ip_version: IpVersion,
         path: &str,
+        decryption: &str,
         padding: &XhttpPadding,
     ) -> Value {
         Self::build_tls_xhttp_inbound_with_alpn(
@@ -476,6 +477,7 @@ impl ConfigManager {
             ip_version,
             path,
             XhttpAlpn::H2,
+            decryption,
             padding,
         )
     }
@@ -491,6 +493,7 @@ impl ConfigManager {
         ip_version: IpVersion,
         path: &str,
         alpn: XhttpAlpn,
+        decryption: &str,
         padding: &XhttpPadding,
     ) -> Value {
         let listen_ip = match ip_version {
@@ -541,7 +544,7 @@ impl ConfigManager {
                     "id": uuid,
                     "email": email
                 }],
-                "decryption": "none"
+                "decryption": decryption
             },
             "streamSettings": stream_settings,
             "sniffing": {
@@ -559,6 +562,7 @@ impl ConfigManager {
         port: i32,
         email: &str,
         path: &str,
+        encryption: &str,
         padding: &XhttpPadding,
     ) -> String {
         Self::generate_client_link_tls_with_alpn(
@@ -568,11 +572,12 @@ impl ConfigManager {
             email,
             path,
             XhttpAlpn::H2,
+            encryption,
             padding,
         )
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn generate_client_link_tls_with_alpn(
         uuid: &str,
         domain: &str,
@@ -580,6 +585,7 @@ impl ConfigManager {
         email: &str,
         path: &str,
         alpn: XhttpAlpn,
+        encryption: &str,
         padding: &XhttpPadding,
     ) -> String {
         let domain = AcmeManager::validate_domain(domain).expect("domain must be valid ASCII");
@@ -587,6 +593,7 @@ impl ConfigManager {
         let encoded_host = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
         let encoded_path = utf8_percent_encode(path, NON_ALPHANUMERIC).to_string();
         let encoded_email = utf8_percent_encode(email, NON_ALPHANUMERIC).to_string();
+        let encoded_encryption = utf8_percent_encode(encryption, NON_ALPHANUMERIC).to_string();
         let encoded_extra = utf8_percent_encode(
             &serde_json::to_string(&padding.to_json()).expect("padding must serialize"),
             NON_ALPHANUMERIC,
@@ -595,10 +602,11 @@ impl ConfigManager {
 
         format!(
             // 链接同样显式带 `mode`，避免客户端按 `auto` 选中错误模式（同 #4359）。
-            "vless://{}@{}:{}?encryption=none&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}#{}",
+            "vless://{}@{}:{}?encryption={}&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}#{}",
             uuid,
             domain,
             port,
+            encoded_encryption,
             encoded_sni,
             alpn.link_alpn(),
             encoded_host,
@@ -609,7 +617,7 @@ impl ConfigManager {
         )
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn build_tls_xhttp_node(
         index: usize,
         port: i32,
@@ -618,6 +626,8 @@ impl ConfigManager {
         certs: &CertPaths,
         ip_version: IpVersion,
         path: &str,
+        decryption: &str,
+        encryption: &str,
     ) -> (Value, String) {
         Self::build_tls_xhttp_node_with_alpn(
             index,
@@ -628,6 +638,8 @@ impl ConfigManager {
             ip_version,
             path,
             XhttpAlpn::H2,
+            decryption,
+            encryption,
         )
     }
 
@@ -641,6 +653,8 @@ impl ConfigManager {
         ip_version: IpVersion,
         path: &str,
         alpn: XhttpAlpn,
+        decryption: &str,
+        encryption: &str,
     ) -> (Value, String) {
         let uuid_short = Self::uuid_short_prefix(uuid);
         let (email, tag) = match alpn {
@@ -656,10 +670,10 @@ impl ConfigManager {
 
         let padding = XhttpPadding::random();
         let config = Self::build_tls_xhttp_inbound_with_alpn(
-            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn, &padding,
+            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn, decryption, &padding,
         );
         let link = Self::generate_client_link_tls_with_alpn(
-            uuid, domain, port, &email, path, alpn, &padding,
+            uuid, domain, port, &email, path, alpn, encryption, &padding,
         );
         (config, link)
     }
@@ -1806,6 +1820,9 @@ mod tests {
     use anyhow::anyhow;
     use percent_encoding::percent_decode_str;
 
+    const TEST_DECRYPTION: &str = "testdecryptionkey";
+    const TEST_ENCRYPTION: &str = "testencryptionkey";
+
     #[test]
     fn test_build_xdrive_vless_inbound_architecture() {
         use crate::core::xray::xdrive::XdriveConfig;
@@ -2411,8 +2428,10 @@ mod tests {
             &certs,
             IpVersion::IPv4,
             "/xhttp_a b",
+            TEST_DECRYPTION,
             &test_padding(),
         );
+        assert_eq!(value["settings"]["decryption"], TEST_DECRYPTION);
         assert_eq!(value["streamSettings"]["security"], "tls");
         assert_eq!(value["streamSettings"]["xhttpSettings"]["host"], "");
         assert_eq!(
@@ -2444,8 +2463,10 @@ mod tests {
             IpVersion::IPv4,
             "/events/abc123",
             XhttpAlpn::H3,
+            TEST_DECRYPTION,
             &test_padding(),
         );
+        assert_eq!(value["settings"]["decryption"], TEST_DECRYPTION);
         let stream = &value["streamSettings"];
         assert_eq!(stream["tlsSettings"]["alpn"], json!(["h3"]));
         assert_eq!(stream["tlsSettings"]["minVersion"], "1.3");
@@ -2466,10 +2487,16 @@ mod tests {
             "mail",
             "/events/abc123",
             XhttpAlpn::H3,
+            TEST_ENCRYPTION,
             &test_padding(),
         );
         assert!(link.contains("alpn=h3"), "实际: {link}");
         assert!(link.contains("mode=stream-one"), "实际: {link}");
+        assert!(
+            link.contains("encryption=testencryptionkey"),
+            "实际: {link}"
+        );
+        assert!(!link.contains("encryption=none"), "实际: {link}");
         for forbidden in ["pbk=", "sid=", "pqv=", "flow=", "alpn=h2"] {
             assert!(
                 !link.contains(forbidden),
@@ -2493,8 +2520,16 @@ mod tests {
             IpVersion::IPv4,
             "/events/abc123",
             XhttpAlpn::H3,
+            TEST_DECRYPTION,
+            TEST_ENCRYPTION,
         );
         assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
+        assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
+        assert!(
+            link.contains("encryption=testencryptionkey"),
+            "实际: {link}"
+        );
+        assert!(!link.contains("encryption=none"), "实际: {link}");
         assert_eq!(
             config["settings"]["clients"][0]["email"], "12345678-vless_xhttp_h3",
             "inbound 客户端 email 应与链接一致"
@@ -2525,6 +2560,7 @@ mod tests {
             &certs,
             IpVersion::IPv4,
             "/events/abc123",
+            TEST_DECRYPTION,
             &test_padding(),
         );
         assert_eq!(
@@ -2542,7 +2578,16 @@ mod tests {
             443,
             "mail",
             "/events/abc123",
+            TEST_ENCRYPTION,
             &test_padding(),
+        );
+        assert!(
+            link.contains("encryption=testencryptionkey"),
+            "订阅链接必须带 VLESS 加密参数，实际: {link}"
+        );
+        assert!(
+            !link.contains("encryption=none"),
+            "订阅链接不应使用 encryption=none，实际: {link}"
         );
         assert!(
             link.contains("mode=packet-up"),
@@ -2583,10 +2628,11 @@ mod tests {
             2053,
             "mail tag",
             "/xhttp_a b",
+            TEST_ENCRYPTION,
             &padding,
         );
         assert!(
-            link.starts_with("vless://uuid@example.com:2053?encryption=none&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra="),
+            link.starts_with("vless://uuid@example.com:2053?encryption=testencryptionkey&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra="),
             "实际: {link}"
         );
         assert!(link.ends_with("#mail%20tag"), "实际: {link}");
@@ -2621,7 +2667,12 @@ mod tests {
                 IpVersion::IPv4,
                 "/events/abc123",
                 alpn,
+                TEST_DECRYPTION,
+                TEST_ENCRYPTION,
             );
+            assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
+            assert!(link.contains("encryption=testencryptionkey"));
+            assert!(!link.contains("encryption=none"));
             let extra = link
                 .split("&extra=")
                 .nth(1)
