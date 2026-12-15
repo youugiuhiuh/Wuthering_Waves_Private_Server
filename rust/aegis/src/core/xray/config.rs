@@ -464,6 +464,7 @@ impl ConfigManager {
         certs: &CertPaths,
         ip_version: IpVersion,
         path: &str,
+        padding: &XhttpPadding,
     ) -> Value {
         Self::build_tls_xhttp_inbound_with_alpn(
             tag,
@@ -475,6 +476,7 @@ impl ConfigManager {
             ip_version,
             path,
             XhttpAlpn::H2,
+            padding,
         )
     }
 
@@ -489,6 +491,7 @@ impl ConfigManager {
         ip_version: IpVersion,
         path: &str,
         alpn: XhttpAlpn,
+        padding: &XhttpPadding,
     ) -> Value {
         let listen_ip = match ip_version {
             IpVersion::IPv4 => "0.0.0.0",
@@ -515,6 +518,12 @@ impl ConfigManager {
                 "mode": alpn.mode()
             }
         });
+        if let (Some(settings), Some(extra)) = (
+            stream_settings["xhttpSettings"].as_object_mut(),
+            padding.to_json().as_object().cloned(),
+        ) {
+            settings.extend(extra);
+        }
         if alpn == XhttpAlpn::H3 {
             // 默认 100 条 QUIC 流会让新会话等待（XTLS/Xray-core#7397）。
             stream_settings["finalmask"] = json!({
@@ -550,8 +559,17 @@ impl ConfigManager {
         port: i32,
         email: &str,
         path: &str,
+        padding: &XhttpPadding,
     ) -> String {
-        Self::generate_client_link_tls_with_alpn(uuid, domain, port, email, path, XhttpAlpn::H2)
+        Self::generate_client_link_tls_with_alpn(
+            uuid,
+            domain,
+            port,
+            email,
+            path,
+            XhttpAlpn::H2,
+            padding,
+        )
     }
 
     #[allow(dead_code)]
@@ -562,16 +580,22 @@ impl ConfigManager {
         email: &str,
         path: &str,
         alpn: XhttpAlpn,
+        padding: &XhttpPadding,
     ) -> String {
         let domain = AcmeManager::validate_domain(domain).expect("domain must be valid ASCII");
         let encoded_sni = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
         let encoded_host = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
         let encoded_path = utf8_percent_encode(path, NON_ALPHANUMERIC).to_string();
         let encoded_email = utf8_percent_encode(email, NON_ALPHANUMERIC).to_string();
+        let encoded_extra = utf8_percent_encode(
+            &serde_json::to_string(&padding.to_json()).expect("padding must serialize"),
+            NON_ALPHANUMERIC,
+        )
+        .to_string();
 
         format!(
             // 链接同样显式带 `mode`，避免客户端按 `auto` 选中错误模式（同 #4359）。
-            "vless://{}@{}:{}?encryption=none&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}#{}",
+            "vless://{}@{}:{}?encryption=none&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}#{}",
             uuid,
             domain,
             port,
@@ -580,6 +604,7 @@ impl ConfigManager {
             encoded_host,
             encoded_path,
             alpn.mode(),
+            encoded_extra,
             encoded_email
         )
     }
@@ -629,10 +654,13 @@ impl ConfigManager {
             ),
         };
 
+        let padding = XhttpPadding::random();
         let config = Self::build_tls_xhttp_inbound_with_alpn(
-            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn,
+            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn, &padding,
         );
-        let link = Self::generate_client_link_tls_with_alpn(uuid, domain, port, &email, path, alpn);
+        let link = Self::generate_client_link_tls_with_alpn(
+            uuid, domain, port, &email, path, alpn, &padding,
+        );
         (config, link)
     }
 
@@ -2361,6 +2389,13 @@ mod tests {
         }
     }
 
+    fn test_padding() -> super::XhttpPadding {
+        super::XhttpPadding {
+            header: "X-Test-Header".into(),
+            key: "_test".into(),
+        }
+    }
+
     #[test]
     fn tls_xhttp_inbound_uses_certificates_without_reality_fields() {
         let certs = CertPaths {
@@ -2376,6 +2411,7 @@ mod tests {
             &certs,
             IpVersion::IPv4,
             "/xhttp_a b",
+            &test_padding(),
         );
         assert_eq!(value["streamSettings"]["security"], "tls");
         assert_eq!(value["streamSettings"]["xhttpSettings"]["host"], "");
@@ -2408,6 +2444,7 @@ mod tests {
             IpVersion::IPv4,
             "/events/abc123",
             XhttpAlpn::H3,
+            &test_padding(),
         );
         let stream = &value["streamSettings"];
         assert_eq!(stream["tlsSettings"]["alpn"], json!(["h3"]));
@@ -2429,6 +2466,7 @@ mod tests {
             "mail",
             "/events/abc123",
             XhttpAlpn::H3,
+            &test_padding(),
         );
         assert!(link.contains("alpn=h3"), "实际: {link}");
         assert!(link.contains("mode=stream-one"), "实际: {link}");
@@ -2487,6 +2525,7 @@ mod tests {
             &certs,
             IpVersion::IPv4,
             "/events/abc123",
+            &test_padding(),
         );
         assert_eq!(
             value["streamSettings"]["xhttpSettings"]["mode"], "packet-up",
@@ -2503,6 +2542,7 @@ mod tests {
             443,
             "mail",
             "/events/abc123",
+            &test_padding(),
         );
         assert!(
             link.contains("mode=packet-up"),
@@ -2536,19 +2576,81 @@ mod tests {
     /// 因此只保留 443，保证回源端口唯一。
     #[test]
     fn xhttp_tls_link_matches_716_and_excludes_reality_parameters() {
+        let padding = test_padding();
         let link = ConfigManager::generate_client_link_tls(
             "uuid",
             "Example.COM",
             2053,
             "mail tag",
             "/xhttp_a b",
+            &padding,
         );
-        assert_eq!(
-            link,
-            "vless://uuid@example.com:2053?encryption=none&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up#mail%20tag"
+        assert!(
+            link.starts_with("vless://uuid@example.com:2053?encryption=none&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra="),
+            "实际: {link}"
         );
+        assert!(link.ends_with("#mail%20tag"), "实际: {link}");
+        let extra = link
+            .split("&extra=")
+            .nth(1)
+            .unwrap()
+            .split('#')
+            .next()
+            .unwrap();
+        let extra_json: Value =
+            serde_json::from_str(&percent_decode_str(extra).decode_utf8().unwrap()).unwrap();
+        assert_eq!(extra_json, padding.to_json());
         for forbidden in ["pbk=", "sid=", "pqv=", "flow="] {
             assert!(!link.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn tls_xhttp_node_server_and_link_share_padding() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        for alpn in [XhttpAlpn::H2, XhttpAlpn::H3] {
+            let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+                0,
+                443,
+                "12345678-abcd-4abc-8def-1234567890ab",
+                "example.com",
+                &certs,
+                IpVersion::IPv4,
+                "/events/abc123",
+                alpn,
+            );
+            let extra = link
+                .split("&extra=")
+                .nth(1)
+                .expect("link should contain extra")
+                .split(['#', '&'])
+                .next()
+                .unwrap();
+            let extra_json: Value =
+                serde_json::from_str(&percent_decode_str(extra).decode_utf8().unwrap()).unwrap();
+            let settings = &config["streamSettings"]["xhttpSettings"];
+            for field in [
+                "xPaddingObfsMode",
+                "xPaddingMethod",
+                "xPaddingPlacement",
+                "xPaddingHeader",
+                "xPaddingKey",
+            ] {
+                assert_eq!(
+                    settings[field], extra_json[field],
+                    "field {field} mismatch for {alpn:?}"
+                );
+            }
+            assert!(
+                settings["xPaddingHeader"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("X-")
+            );
+            assert!(settings["xPaddingKey"].as_str().unwrap().starts_with('_'));
         }
     }
 
