@@ -124,6 +124,43 @@ impl XhttpAlpn {
     }
 }
 
+/// XHTTP 流量填充参数：把 HTTP 头和 query key 伪装成常见浏览器/网关命名。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct XhttpPadding {
+    pub header: String,
+    pub key: String,
+}
+
+impl XhttpPadding {
+    pub(crate) fn random() -> Self {
+        const NOUNS: &[&str] = &["Session", "Trace", "Cache", "Client", "Request", "Token"];
+        const SUFFIXES: &[&str] = &["Id", "Key", "Tag", "Hash", "Token", "State"];
+        const WORDS: &[&str] = &[
+            "session", "trace", "cache", "client", "request", "token", "view", "state",
+        ];
+        let mut r = rand::rng();
+        let noun = NOUNS[r.random_range(0..NOUNS.len())];
+        let suffix = SUFFIXES[r.random_range(0..SUFFIXES.len())];
+        let mut header = format!("X-{noun}-{suffix}");
+        if r.random_range(0..2) == 0 {
+            header.push_str(&format!("-{:02}", r.random_range(0..100)));
+        }
+        let word = WORDS[r.random_range(0..WORDS.len())];
+        let key = format!("_{word}{:02}", r.random_range(0..100));
+        Self { header, key }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "xPaddingObfsMode": true,
+            "xPaddingMethod": "tokenish",
+            "xPaddingPlacement": "header",
+            "xPaddingHeader": self.header,
+            "xPaddingKey": self.key,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigManager;
 
@@ -3128,6 +3165,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn xhttp_padding_random_values_are_valid_and_vary() {
+        use std::collections::HashSet;
+        let mut headers = HashSet::new();
+        let mut keys = HashSet::new();
+        for _ in 0..32 {
+            let p = super::XhttpPadding::random();
+            assert!(p.header.starts_with("X-"), "header: {}", p.header);
+            assert!(p.header.len() <= 64);
+            assert!(
+                p.header
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            );
+            assert!(p.key.starts_with('_'), "key: {}", p.key);
+            assert!(p.key.len() <= 32);
+            assert!(
+                p.key
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            );
+            headers.insert(p.header);
+            keys.insert(p.key);
+        }
+        assert!(headers.len() > 1, "header should be randomized");
+        assert!(keys.len() > 1, "key should be randomized");
+    }
+
+    #[test]
+    fn xhttp_padding_to_json_contains_expected_fields() {
+        let p = super::XhttpPadding {
+            header: "X-Test-Header".into(),
+            key: "_test".into(),
+        };
+        assert_eq!(
+            p.to_json(),
+            json!({
+                "xPaddingObfsMode": true,
+                "xPaddingMethod": "tokenish",
+                "xPaddingPlacement": "header",
+                "xPaddingHeader": "X-Test-Header",
+                "xPaddingKey": "_test",
+            })
+        );
     }
 }
 
