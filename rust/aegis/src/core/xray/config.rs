@@ -124,7 +124,10 @@ impl XhttpAlpn {
     }
 }
 
-/// XHTTP 流量填充参数：把 HTTP 头和 query key 伪装成常见浏览器/网关命名。
+/// XHTTP 流量填充参数：把 HTTP 头和 query key 伪装成网关/部署自定义命名。
+///
+/// 不使用 `Cache` 等通用头词：通用头容易被中间层注入或剥离，且跨部署撞名会
+/// 形成可识别指纹。header 始终追加 4 位随机小写字母数字后缀保证部署间唯一。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct XhttpPadding {
     pub header: String,
@@ -133,18 +136,68 @@ pub(crate) struct XhttpPadding {
 
 impl XhttpPadding {
     pub(crate) fn random() -> Self {
-        const NOUNS: &[&str] = &["Session", "Trace", "Cache", "Client", "Request", "Token"];
-        const SUFFIXES: &[&str] = &["Id", "Key", "Tag", "Hash", "Token", "State"];
-        const WORDS: &[&str] = &[
-            "session", "trace", "cache", "client", "request", "token", "view", "state",
+        const NOUNS: &[&str] = &[
+            "Upload",
+            "Stream",
+            "Asset",
+            "Chunk",
+            "Manifest",
+            "Segment",
+            "Playback",
+            "Gateway",
+            "Relay",
+            "Edge",
+            "Content",
+            "Digest",
+            "Feature",
+            "Deploy",
+            "Build",
+            "Config",
+            "Profile",
+            "Workspace",
+            "Cursor",
+            "Scope",
+            "Revision",
         ];
+        const SUFFIXES: &[&str] = &[
+            "Token", "Id", "Key", "Tag", "Hash", "State", "Nonce", "Digest", "Epoch",
+        ];
+        const WORDS: &[&str] = &[
+            "upload",
+            "stream",
+            "asset",
+            "chunk",
+            "manifest",
+            "segment",
+            "playback",
+            "gateway",
+            "relay",
+            "edge",
+            "content",
+            "digest",
+            "feature",
+            "deploy",
+            "build",
+            "config",
+            "profile",
+            "workspace",
+            "cursor",
+            "scope",
+            "revision",
+            "session",
+            "trace",
+            "token",
+            "view",
+            "state",
+        ];
+        const SUFFIX_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
         let mut r = rand::rng();
         let noun = NOUNS[r.random_range(0..NOUNS.len())];
         let suffix = SUFFIXES[r.random_range(0..SUFFIXES.len())];
-        let mut header = format!("X-{noun}-{suffix}");
-        if r.random_range(0..2) == 0 {
-            header.push_str(&format!("-{:02}", r.random_range(0..100)));
-        }
+        let tag: String = (0..4)
+            .map(|_| SUFFIX_CHARS[r.random_range(0..SUFFIX_CHARS.len())] as char)
+            .collect();
+        let header = format!("X-{noun}-{suffix}-{tag}");
         let word = WORDS[r.random_range(0..WORDS.len())];
         let key = format!("_{word}{:02}", r.random_range(0..100));
         Self { header, key }
@@ -2683,6 +2736,7 @@ mod tests {
             let extra_json: Value =
                 serde_json::from_str(&percent_decode_str(extra).decode_utf8().unwrap()).unwrap();
             let settings = &config["streamSettings"]["xhttpSettings"];
+            assert_eq!(extra_json.as_object().unwrap().len(), 5);
             for field in [
                 "xPaddingObfsMode",
                 "xPaddingMethod",
@@ -2690,11 +2744,27 @@ mod tests {
                 "xPaddingHeader",
                 "xPaddingKey",
             ] {
+                assert!(
+                    settings.get(field).is_some_and(|v| !v.is_null()),
+                    "settings missing field {field} for {alpn:?}"
+                );
+                assert!(
+                    extra_json.get(field).is_some_and(|v| !v.is_null()),
+                    "extra missing field {field} for {alpn:?}"
+                );
                 assert_eq!(
                     settings[field], extra_json[field],
                     "field {field} mismatch for {alpn:?}"
                 );
             }
+            assert!(
+                settings.get("xPaddingBytes").is_none(),
+                "xhttpSettings must not contain xPaddingBytes for {alpn:?}"
+            );
+            assert!(
+                extra_json.get("xPaddingBytes").is_none(),
+                "extra must not contain xPaddingBytes for {alpn:?}"
+            );
             assert!(
                 settings["xPaddingHeader"]
                     .as_str()
@@ -2702,6 +2772,47 @@ mod tests {
                     .starts_with("X-")
             );
             assert!(settings["xPaddingKey"].as_str().unwrap().starts_with('_'));
+        }
+    }
+
+    #[test]
+    fn tls_xhttp_link_percent_encodes_non_alphanumeric_encryption_key() {
+        let key = "vless.enc.test+key/value=1._x-2";
+        let links = [
+            ConfigManager::generate_client_link_tls(
+                "uuid",
+                "example.com",
+                443,
+                "mail",
+                "/events/abc123",
+                key,
+                &test_padding(),
+            ),
+            ConfigManager::generate_client_link_tls_with_alpn(
+                "uuid",
+                "example.com",
+                443,
+                "mail",
+                "/events/abc123",
+                XhttpAlpn::H3,
+                key,
+                &test_padding(),
+            ),
+        ];
+        for link in links {
+            let query = link.split('?').nth(1).unwrap().split('#').next().unwrap();
+            let encoded = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("encryption="))
+                .expect("encryption query param missing");
+            assert!(
+                encoded
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '%'),
+                "raw unencoded punctuation in encryption param: {encoded}"
+            );
+            let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
+            assert_eq!(decoded, key);
         }
     }
 
@@ -3333,6 +3444,15 @@ mod tests {
                 p.header
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            );
+            let suffix = p.header.rsplit('-').next().unwrap();
+            assert_eq!(suffix.len(), 4, "missing 4-char suffix: {}", p.header);
+            assert!(
+                suffix
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "suffix must be lowercase alnum: {}",
+                p.header
             );
             assert!(p.key.starts_with('_'), "key: {}", p.key);
             assert!(p.key.len() <= 32);

@@ -1,6 +1,6 @@
 # XHTTP+TLS Padding + VLESS Encryption Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** XHTTP+TLS（H2/H3）每节点随机化 XHTTP padding 混淆参数并启用 VLESS encryption（不含 ECH）。
 
@@ -48,7 +48,7 @@
   }
   ```
 
-- [ ] **Step 1: 写失败测试**（加到 `config.rs` 的 `#[cfg(test)] mod tests`）
+- [x] **Step 1: 写失败测试**（加到 `config.rs` 的 `#[cfg(test)] mod tests`）
 
 ```rust
 #[test]
@@ -84,10 +84,10 @@ fn xhttp_padding_to_json_contains_expected_fields() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**：`cargo nextest run -E 'test(xhttp_padding)' --cargo-profile fast-test`（应因 `XhttpPadding` 未定义而编译失败）。
-- [ ] **Step 3: 实现 `XhttpPadding`**：`random()` 用 `rand::rng()` 从拟真词表组合生成 `X-{Noun}-{Suffix}`（约 50% 概率追加 `-{00..100两位}`）与 `_{word}{00..100两位}`；`header` 仅 ASCII 字母数字连字符，`key` 仅 `_`/小写字母/数字；`to_json()` 返回上述 5 字段对象。
-- [ ] **Step 4: 运行测试确认绿**：`cargo nextest run -E 'test(xhttp_padding)' --cargo-profile fast-test`。
-- [ ] **Step 5: 格式化检查并提交**：`cargo fmt --check`，提交 `feat(xray): add randomized XhttpPadding helper`。
+- [x] **Step 2: 运行测试确认失败**：`cargo nextest run -E 'test(xhttp_padding)' --cargo-profile fast-test`（应因 `XhttpPadding` 未定义而编译失败）。
+- [x] **Step 3: 实现 `XhttpPadding`**：`random()` 用 `rand::rng()` 从拟真词表组合生成 `X-{Noun}-{Suffix}`（约 50% 概率追加 `-{00..100两位}`）与 `_{word}{00..100两位}`；`header` 仅 ASCII 字母数字连字符，`key` 仅 `_`/小写字母/数字；`to_json()` 返回上述 5 字段对象。
+- [x] **Step 4: 运行测试确认绿**：`cargo nextest run -E 'test(xhttp_padding)' --cargo-profile fast-test`。
+- [x] **Step 5: 格式化检查并提交**：`cargo fmt --check`，提交 `feat(xray): add randomized XhttpPadding helper`。
 
 ---
 
@@ -108,14 +108,14 @@ fn xhttp_padding_to_json_contains_expected_fields() {
   build_tls_xhttp_node(...same args as now...) -> (Value, String)
   ```
 
-- [ ] **Step 1: 写失败测试**：更新 `config.rs` tests 中所有 TLS XHTTP 调用点传入 `test_padding()`（`const fn?` 用函数 `fn test_padding() -> super::XhttpPadding { super::XhttpPadding { header: "X-Test-Header".into(), key: "_test".into() } }`）；新增测试 `tls_xhttp_node_server_and_link_share_padding`（对 H2/H3 循环）：调用 `build_tls_xhttp_node_with_alpn`，提取链接 `&extra=` 后到 `#`/下一个 `&` 前的值，percent-decode + `serde_json::from_str`；断言 `config["streamSettings"]["xhttpSettings"]` 的 5 个字段值与 extra JSON 完全相等，且 `xPaddingHeader` 以 `X-` 开头、`xPaddingKey` 以 `_` 开头；更新 `xhttp_tls_link_matches_716_and_excludes_reality_parameters` 断言 `link.starts_with("vless://uuid@example.com:2053?encryption=none&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra=")`、`link.ends_with("#mail%20tag")`、extra JSON 等于 `test_padding().to_json()`；旧字段断言保留。
-- [ ] **Step 2: 运行确认失败**：`cargo nextest run -E 'test(tls_xhttp)' --cargo-profile fast-test`。
-- [ ] **Step 3: 实现**：
+- [x] **Step 1: 写失败测试**：更新 `config.rs` tests 中所有 TLS XHTTP 调用点传入 `test_padding()`（`const fn?` 用函数 `fn test_padding() -> super::XhttpPadding { super::XhttpPadding { header: "X-Test-Header".into(), key: "_test".into() } }`）；新增测试 `tls_xhttp_node_server_and_link_share_padding`（对 H2/H3 循环）：调用 `build_tls_xhttp_node_with_alpn`，提取链接 `&extra=` 后到 `#`/下一个 `&` 前的值，percent-decode + `serde_json::from_str`；断言 `config["streamSettings"]["xhttpSettings"]` 的 5 个字段值与 extra JSON 完全相等，且 `xPaddingHeader` 以 `X-` 开头、`xPaddingKey` 以 `_` 开头；更新 `xhttp_tls_link_matches_716_and_excludes_reality_parameters` 断言 `link.starts_with("vless://uuid@example.com:2053?encryption=none&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra=")`、`link.ends_with("#mail%20tag")`、extra JSON 等于 `test_padding().to_json()`；旧字段断言保留。
+- [x] **Step 2: 运行确认失败**：`cargo nextest run -E 'test(tls_xhttp)' --cargo-profile fast-test`。
+- [x] **Step 3: 实现**：
   - `build_tls_xhttp_inbound_with_alpn` 创建 `stream_settings` 后把 `padding.to_json()` 的 object 合并进 `stream_settings["xhttpSettings"]` 对象。
   - `generate_client_link_tls_with_alpn` 追加 `&extra=<urlencode(serde_json::to_string(&padding.to_json()))>`（用 `utf8_percent_encode(..., NON_ALPHANUMERIC)`）。
   - `build_tls_xhttp_node_with_alpn` 调 `let padding = XhttpPadding::random();` 并传给 inbound/link；无 `_with_alpn` 包装透传 padding（node 包装不新增参数，内部仍随机）。
-- [ ] **Step 4: 运行聚焦测试绿**：`cargo nextest run -E 'test(tls_xhttp)' --cargo-profile fast-test`。
-- [ ] **Step 5: 质量检查与提交**：`cargo fmt --check && cargo clippy --lib --all-features -- -D warnings`；提交 `feat(xray): wire randomized xpadding into XHTTP TLS configs`
+- [x] **Step 4: 运行聚焦测试绿**：`cargo nextest run -E 'test(tls_xhttp)' --cargo-profile fast-test`。
+- [x] **Step 5: 质量检查与提交**：`cargo fmt --check && cargo clippy --lib --all-features -- -D warnings`；提交 `feat(xray): wire randomized xpadding into XHTTP TLS configs`
 
 ---
 
@@ -137,15 +137,15 @@ fn xhttp_padding_to_json_contains_expected_fields() {
   build_tls_xhttp_node(..., decryption: &str, encryption: &str) -> (Value, String)
   ```
 
-- [ ] **Step 1: 写失败测试**：在 `config.rs` tests 定义 `const TEST_DECRYPTION: &str = "testdecryptionkey"; const TEST_ENCRYPTION: &str = "testencryptionkey";`，更新调用点传这两个常量并断言 `config["settings"]["decryption"] == TEST_DECRYPTION`、`link.contains("encryption=testencryptionkey")`、`!link.contains("encryption=none")`；在 `xhttp.rs` tests 定义同样常量并更新 `build_tls_xhttp_node` 调用；新增断言上述 encryption 字符串出现。
-- [ ] **Step 2: 运行确认失败**：`cargo nextest run -E 'test(tls_xhttp) | test(tls_node) | test(cloudflare_cdn_ports)' --cargo-profile fast-test`。
-- [ ] **Step 3: 实现**：
+- [x] **Step 1: 写失败测试**：在 `config.rs` tests 定义 `const TEST_DECRYPTION: &str = "testdecryptionkey"; const TEST_ENCRYPTION: &str = "testencryptionkey";`，更新调用点传这两个常量并断言 `config["settings"]["decryption"] == TEST_DECRYPTION`、`link.contains("encryption=testencryptionkey")`、`!link.contains("encryption=none")`；在 `xhttp.rs` tests 定义同样常量并更新 `build_tls_xhttp_node` 调用；新增断言上述 encryption 字符串出现。
+- [x] **Step 2: 运行确认失败**：`cargo nextest run -E 'test(tls_xhttp) | test(tls_node) | test(cloudflare_cdn_ports)' --cargo-profile fast-test`。
+- [x] **Step 3: 实现**：
   - `build_tls_xhttp_inbound_with_alpn` 的 `"decryption": "none"` 改为 `decryption`。
   - `generate_client_link_tls_with_alpn` 的 `encryption=none` 改为 `encryption={encoded_encryption}`（`utf8_percent_encode(encryption, NON_ALPHANUMERIC)`）。
   - `build_tls_xhttp_node_with_alpn` 新增 `decryption`/`encryption` 参数并传给 inbound/link；无 `_with_alpn` 包装透传。
   - `xhttp.rs::batch_create_xhttp_tls_enhanced` 在 port 循环前调用 `let (decryption, encryption) = ConfigManager::generate_vless_encryption_keys().await?;`，节点调用传 `&decryption, &encryption`。
-- [ ] **Step 4: 运行聚焦测试绿**：`cargo nextest run -E 'test(tls_xhttp) | test(tls_node) | test(cloudflare_cdn_ports)' --cargo-profile fast-test`。
-- [ ] **Step 5: 质量检查与提交**：`cargo fmt --check && cargo clippy --lib --all-features -- -D warnings`；提交 `feat(xray): enable VLESS encryption for XHTTP TLS links`
+- [x] **Step 4: 运行聚焦测试绿**：`cargo nextest run -E 'test(tls_xhttp) | test(tls_node) | test(cloudflare_cdn_ports)' --cargo-profile fast-test`。
+- [x] **Step 5: 质量检查与提交**：`cargo fmt --check && cargo clippy --lib --all-features -- -D warnings`；提交 `feat(xray): enable VLESS encryption for XHTTP TLS links`
 
 ---
 
