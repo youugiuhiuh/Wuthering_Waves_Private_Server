@@ -239,7 +239,10 @@ pub(crate) fn https_answers_have_ech(dns_json: &serde_json::Value) -> bool {
                 answer
                     .get("data")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(|data| data.contains("ech="))
+                    .is_some_and(|data| {
+                        data.split_whitespace()
+                            .any(|kv| kv.to_ascii_lowercase().starts_with("ech="))
+                    })
             })
         })
 }
@@ -248,7 +251,6 @@ pub(crate) fn https_answers_have_ech(dns_json: &serde_json::Value) -> bool {
 ///
 /// 任何网络/非成功状态/解析异常一律按“无 ech”返回 false：宁可不加 ECH，
 /// 也不下发会让客户端无法建连的配置。
-#[allow(dead_code)] // 橙云 H2：handlers 在生成前探测域名 HTTPS 记录是否含 ech=
 pub(crate) async fn domain_https_record_has_ech(domain: &str) -> bool {
     crate::bootstrap::install_crypto_provider();
     let client = match reqwest::Client::builder()
@@ -261,12 +263,18 @@ pub(crate) async fn domain_https_record_has_ech(domain: &str) -> bool {
             return false;
         }
     };
-    let url = format!(
-        "https://cloudflare-dns.com/dns-query?name={}&type=HTTPS",
-        domain
-    );
+    let mut url = match reqwest::Url::parse("https://cloudflare-dns.com/dns-query") {
+        Ok(url) => url,
+        Err(e) => {
+            log::warn!("构建 DoH 探测 URL 失败: {}", e);
+            return false;
+        }
+    };
+    url.query_pairs_mut()
+        .append_pair("name", domain)
+        .append_pair("type", "HTTPS");
     let response = match client
-        .get(&url)
+        .get(url)
         .header("accept", "application/dns-json")
         .send()
         .await
@@ -410,6 +418,29 @@ mod tests {
             ]
         });
         assert!(!super::https_answers_have_ech(&without_ech));
+
+        let uppercase_ech = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h2\" ECH=AEX+DQBB"},
+            ]
+        });
+        assert!(super::https_answers_have_ech(&uppercase_ech));
+
+        // 只认独立 token 的 `ech=`；`xech=` 不算。
+        let xech_only = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h2\" xech=AEX+DQBB"},
+            ]
+        });
+        assert!(!super::https_answers_have_ech(&xech_only));
+
+        let missing_data = serde_json::json!({
+            "Status": 0,
+            "Answer": [{"name": "example.com.", "type": 65}]
+        });
+        assert!(!super::https_answers_have_ech(&missing_data));
 
         let missing_answer = serde_json::json!({"Status": 2});
         assert!(!super::https_answers_have_ech(&missing_answer));

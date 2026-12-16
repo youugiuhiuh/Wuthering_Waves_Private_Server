@@ -134,7 +134,6 @@ pub(crate) const XHTTP_ORANGE_ECH_DNS_URL: &str = "https://1.1.1.1/dns-query";
 ///
 /// H3（QUIC）不支持 ECH，批量生成时忽略该模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Orange 由 handlers 在探测到 HTTPS 记录含 ech= 后选择
 pub(crate) enum XhttpEchMode {
     None,
     Grey,
@@ -479,8 +478,12 @@ impl ConfigManager {
     pub(crate) async fn generate_ech_keys() -> Result<(String, String)> {
         let stdout =
             run_wwps_core_cmd(&["tls", "ech", "--serverName", XHTTP_ECH_PUBLIC_NAME]).await?;
-        parse_ech_key_output(&stdout)
-            .ok_or_else(|| anyhow!("Failed to parse ECH keys from xray output"))
+        parse_ech_key_output(&stdout).ok_or_else(|| {
+            // 不把 stdout / 密钥内容放进错误，避免敏感材料进入日志或用户消息。
+            anyhow!(
+                "Failed to parse ECH keys from wwps-core `tls ech` output: missing `ECH config list:` / `ECH server keys:` labels; ensure the bundled wwps-core supports ECH (Xray-core `tls ech`)"
+            )
+        })
     }
 
     pub(crate) fn generate_random_short_id() -> String {
@@ -1918,19 +1921,26 @@ impl ConfigManager {
 }
 
 /// 取 `label:` 之后第一个非空行（同行的剩余内容也算）。
+///
+/// 标签匹配忽略 ASCII 大小写并容忍行首尾空白；值保持原样（仅去空白）。
 fn ech_value_after_label(stdout: &str, label: &str) -> Option<String> {
     let mut lines = stdout.lines();
     while let Some(line) = lines.next() {
-        if let Some(rest) = line.trim().strip_prefix(label) {
-            let rest = rest.trim();
-            if !rest.is_empty() {
-                return Some(rest.to_string());
-            }
-            return lines
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(str::to_string);
+        let trimmed = line.trim();
+        let Some(head) = trimmed.get(..label.len()) else {
+            continue;
+        };
+        if !head.eq_ignore_ascii_case(label) {
+            continue;
         }
+        let rest = trimmed[label.len()..].trim();
+        if !rest.is_empty() {
+            return Some(rest.to_string());
+        }
+        return lines
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string);
     }
     None
 }
@@ -2933,6 +2943,28 @@ mod tests {
         );
         assert_eq!(super::parse_ech_key_output("garbage\n"), None);
         assert_eq!(super::parse_ech_key_output(""), None);
+
+        // 同一行形式：标签后的内容直接作为值。
+        assert_eq!(
+            super::parse_ech_key_output("ECH config list: A==\nECH server keys: S==\n"),
+            Some(("A==".to_string(), "S==".to_string()))
+        );
+
+        // CRLF 输出。
+        assert_eq!(
+            super::parse_ech_key_output("ECH config list:\r\nA==\r\nECH server keys:\r\nS==\r\n"),
+            Some(("A==".to_string(), "S==".to_string()))
+        );
+
+        // 标签大小写与前后空白容忍。
+        assert_eq!(
+            super::parse_ech_key_output("  ech CONFIG LIST:   a==  \n  ECH Server Keys:   s==  \n"),
+            Some(("a==".to_string(), "s==".to_string()))
+        );
+
+        // 缺少任一标签则失败。
+        assert_eq!(super::parse_ech_key_output("ECH config list:\nA==\n"), None);
+        assert_eq!(super::parse_ech_key_output("ECH server keys:\nS==\n"), None);
     }
 
     #[test]
@@ -3035,13 +3067,70 @@ mod tests {
             ech,
             "ech 解码后应等于 ECHConfigList"
         );
+        let query_has_ech = |link: &str| {
+            link.split('?')
+                .nth(1)
+                .and_then(|q| q.split('#').next())
+                .is_some_and(|q| q.split('&').any(|kv| kv.starts_with("ech=")))
+        };
         let link_none = build_link(XhttpAlpn::H2, None);
         assert!(
-            !link_none.contains("ech="),
-            "无 ech 配置不应带参数: {link_none}"
+            !query_has_ech(&link_none),
+            "无 ech 配置不应带 ech 查询参数: {link_none}"
         );
         let link_h3 = build_link(XhttpAlpn::H3, Some(ech));
-        assert!(!link_h3.contains("ech="), "H3 不应带 ech 参数: {link_h3}");
+        assert!(
+            !query_has_ech(&link_h3),
+            "H3 不应带 ech 查询参数: {link_h3}"
+        );
+    }
+
+    #[test]
+    fn tls_xhttp_h2_link_places_ech_after_extra_and_before_email() {
+        let ech = "AEX+DQBB/Ech=Config==";
+        let link = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_ENCRYPTION,
+            &test_padding(),
+            Some(ech),
+        );
+        let extra_at = link.find("&extra=").expect("链接应含 extra 参数");
+        let ech_at = link.find("&ech=").expect("链接应含 ech 参数");
+        let email_at = link.find('#').expect("链接应含 #email");
+        assert!(
+            extra_at < ech_at && ech_at < email_at,
+            "ech 必须位于 extra 之后、#email 之前: {link}"
+        );
+    }
+
+    #[test]
+    fn tls_xhttp_h2_link_encodes_orange_ech_dns_url() {
+        let link = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_ENCRYPTION,
+            &test_padding(),
+            Some(XHTTP_ORANGE_ECH_DNS_URL),
+        );
+        let query = link.split('?').nth(1).unwrap().split('#').next().unwrap();
+        let encoded = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("ech="))
+            .expect("H2 链接应带 ech 参数");
+        assert_eq!(
+            percent_decode_str(encoded).decode_utf8().unwrap(),
+            XHTTP_ORANGE_ECH_DNS_URL,
+            "橙云 DoH URL 应可百分号解码回原值"
+        );
     }
 
     #[test]

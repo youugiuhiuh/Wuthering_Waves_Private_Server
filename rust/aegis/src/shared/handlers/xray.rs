@@ -59,37 +59,6 @@ pub async fn run_standalone_xhttp_tls(
         .unwrap_or(0);
 
     let alpn = alpn_for_source(source);
-    // 灰云 H2：Xray 自建 ECH；橙云 H2（Standalone）：先探测域名 HTTPS 记录是否已发布
-    // `ech=`，没有则降级为不加 ECH 并提示用户（否则客户端会硬失败）；H3 不支持 ECH。
-    let ech_mode = match source {
-        DomainFlowSource::XhttpH2Grey => XhttpEchMode::Grey,
-        DomainFlowSource::Standalone => {
-            if crate::core::xray::xhttp::domain_https_record_has_ech(&domain).await {
-                XhttpEchMode::Orange
-            } else {
-                log::info!(
-                    "橙云 H2 未探测到 HTTPS 记录中的 ech=，降级为不加 ECH: {}",
-                    domain
-                );
-                if let Err(e) = adapter
-                    .send_message(
-                        &target,
-                        MessageContent {
-                            text: t!("xray.xhttp_orange_ech_skipped", "0" => domain.as_str())
-                                .into_owned(),
-                            markup: None,
-                        },
-                    )
-                    .await
-                {
-                    log::warn!("发送橙云 ECH 缺失提示失败: {e}");
-                }
-                XhttpEchMode::None
-            }
-        }
-        DomainFlowSource::XhttpH3 => XhttpEchMode::None,
-        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH2Grey / XhttpH3"),
-    };
     let _ = adapter
         .send_message(
             &target,
@@ -108,6 +77,36 @@ pub async fn run_standalone_xhttp_tls(
             },
         )
         .await;
+
+    // 灰云 H2：Xray 自建 ECH；橙云 H2（Standalone）：先探测域名 HTTPS 记录是否已发布
+    // `ech=`，没有则降级为不加 ECH 并提示用户（否则客户端会硬失败）；H3 不支持 ECH。
+    // 探测（最多 10s DoH）放在 gen_progress 之后，让用户先看到进度。
+    let ech_mode = if orange_ech_probe_needed(source) {
+        let has_ech = crate::core::xray::xhttp::domain_https_record_has_ech(&domain).await;
+        let mode = ech_mode_for_source(source, has_ech);
+        if !has_ech {
+            log::info!(
+                "橙云 H2 未探测到 HTTPS 记录中的 ech=，降级为不加 ECH: {}",
+                domain
+            );
+            if let Err(e) = adapter
+                .send_message(
+                    &target,
+                    MessageContent {
+                        text: t!("xray.xhttp_orange_ech_skipped", "0" => domain.as_str())
+                            .into_owned(),
+                        markup: None,
+                    },
+                )
+                .await
+            {
+                log::warn!("发送橙云 ECH 缺失提示失败: {e}");
+            }
+        }
+        mode
+    } else {
+        ech_mode_for_source(source, false)
+    };
 
     let res =
         ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, alpn, ech_mode)
@@ -555,6 +554,27 @@ fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
         DomainFlowSource::Standalone | DomainFlowSource::XhttpH2Grey => XhttpAlpn::H2,
         DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
+        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH2Grey / XhttpH3"),
+    }
+}
+
+/// 橙云 H2 才需要先探测域名 HTTPS 记录是否发布 `ech=`；灰云/H3 不需要。
+fn orange_ech_probe_needed(source: DomainFlowSource) -> bool {
+    matches!(source, DomainFlowSource::Standalone)
+}
+
+/// 来源 + 橙云 HTTPS 记录是否含 `ech=` → ECH 模式。
+fn ech_mode_for_source(source: DomainFlowSource, https_has_ech: bool) -> XhttpEchMode {
+    match source {
+        DomainFlowSource::XhttpH2Grey => XhttpEchMode::Grey,
+        DomainFlowSource::Standalone => {
+            if https_has_ech {
+                XhttpEchMode::Orange
+            } else {
+                XhttpEchMode::None
+            }
+        }
+        DomainFlowSource::XhttpH3 => XhttpEchMode::None,
         _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH2Grey / XhttpH3"),
     }
 }
@@ -2496,10 +2516,13 @@ async fn handle_xhttp_h2_grey_begin(
     state: &AppState,
     data: &str,
 ) -> HandlerResult {
-    if data.strip_prefix("u_xhttp_h2_grey_begin:").is_none() {
-        return Ok(HandlerAction::Done);
-    }
-    start_domain_flow(event, state, DomainFlowSource::XhttpH2Grey).await
+    let flow = data.strip_prefix("u_xhttp_h2_grey_begin:").unwrap_or("");
+    let source = match flow {
+        "standalone" => DomainFlowSource::XhttpH2Grey,
+        "one_click" => DomainFlowSource::OneClick,
+        _ => return Ok(HandlerAction::Done),
+    };
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_xhttp_h3_begin(
@@ -4813,6 +4836,54 @@ mod tests {
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
     }
 
+    #[test]
+    fn ech_mode_for_source_maps_full_table() {
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::XhttpH2Grey, true),
+            XhttpEchMode::Grey
+        );
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::XhttpH2Grey, false),
+            XhttpEchMode::Grey
+        );
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::Standalone, true),
+            XhttpEchMode::Orange
+        );
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::Standalone, false),
+            XhttpEchMode::None
+        );
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::XhttpH3, true),
+            XhttpEchMode::None
+        );
+        assert_eq!(
+            ech_mode_for_source(DomainFlowSource::XhttpH3, false),
+            XhttpEchMode::None
+        );
+    }
+
+    #[test]
+    fn orange_ech_probe_needed_only_for_standalone() {
+        for source in [
+            DomainFlowSource::Standalone,
+            DomainFlowSource::OneClick,
+            DomainFlowSource::CustomAllowlist,
+            DomainFlowSource::CustomAllowlistCheck,
+            DomainFlowSource::Xdns,
+            DomainFlowSource::XhttpH2Grey,
+            DomainFlowSource::XhttpH3,
+            DomainFlowSource::OneClickH3,
+        ] {
+            assert_eq!(
+                orange_ech_probe_needed(source),
+                source == DomainFlowSource::Standalone,
+                "{source:?}"
+            );
+        }
+    }
+
     fn alpn_event(adapter: &Arc<XdriveMockAdapter>, data: &str) -> CallbackEvent {
         CallbackEvent {
             adapter: adapter.clone(),
@@ -4917,6 +4988,11 @@ mod tests {
             sent[0]
         );
         assert!(
+            sent[0].contains("ECH") && sent[0].contains("echServerKeys"),
+            "灰云说明应补充 H2 灰云 ECH：{}",
+            sent[0]
+        );
+        assert!(
             adapter.button_data.lock().unwrap().is_empty(),
             "一键部署不应再显示 H2/H3 选择按钮"
         );
@@ -4950,6 +5026,20 @@ mod tests {
                 "{flow} 应发送域名输入提示"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn xhttp_tls_alpn_menu_buttons_in_order() {
+        let (adapter, _) = run_alpn("u_xhttp_tls_alpn:standalone:menu").await;
+        assert_eq!(
+            adapter.button_data.lock().unwrap().clone(),
+            vec![
+                "u_xhttp_tls_alpn:standalone:h2_grey",
+                "u_xhttp_tls_alpn:standalone:h2",
+                "u_xhttp_tls_alpn:standalone:h3",
+                "u_xhttp_tls_alpn:standalone:back",
+            ]
+        );
     }
 
     #[tokio::test]
@@ -5089,6 +5179,18 @@ mod tests {
             ] {
                 assert!(!value(key).is_empty(), "{loc}.yml xray.{key} 为空");
             }
+            let skipped = crate::core::i18n::render_for_test(
+                &value("xhttp_orange_ech_skipped"),
+                &[("0", "example.com")],
+            );
+            assert!(
+                skipped.contains("example.com"),
+                "{loc} skipped lost domain: {skipped}"
+            );
+            assert!(
+                !skipped.contains("%{"),
+                "{loc} skipped kept placeholder: {skipped}"
+            );
             assert!(
                 !text.contains("\n  batch_xhttp_h3:"),
                 "{loc}.yml 仍含独立 H3 菜单文案"
@@ -5172,7 +5274,10 @@ mod tests {
 
     #[tokio::test]
     async fn xhttp_h2_grey_begin_starts_flow_source_and_prompts() {
-        for flow in ["standalone", "one_click"] {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::XhttpH2Grey),
+            ("one_click", DomainFlowSource::OneClick),
+        ] {
             let data = format!("u_xhttp_h2_grey_begin:{flow}");
             let adapter = Arc::new(XdriveMockAdapter::default());
             let state = alpn_state(&adapter);
@@ -5187,7 +5292,7 @@ mod tests {
                 .expect("应启动域名输入");
             assert_eq!(
                 (snapshot.source, snapshot.step),
-                (DomainFlowSource::XhttpH2Grey, DomainInputStep::AwaitDomain),
+                (source, DomainInputStep::AwaitDomain),
                 "{flow}"
             );
             let sent = adapter.sent.lock().unwrap().clone();
@@ -5197,6 +5302,21 @@ mod tests {
                 "{flow} 应发送域名输入提示"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_grey_begin_ignores_unknown_flow() {
+        let data = "u_xhttp_h2_grey_begin:unknown";
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+
+        let action = handle_xhttp_h2_grey_begin(&alpn_event(&adapter, data), &state, data)
+            .await
+            .unwrap();
+
+        assert_eq!(action, HandlerAction::Done);
+        assert!(state.domain_input_snapshot("42").await.is_none());
+        assert!(adapter.sent.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

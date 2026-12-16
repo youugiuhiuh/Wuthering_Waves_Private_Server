@@ -246,7 +246,7 @@ ops:
   deploy_created_xhttp_tls: "✅ TLS XHTTP (%{0}) created %{1} configs\n📁 %{2}"
   deploy_created_xhttp_bonus: "✅ Additionally created %{1} Reality XHTTP (%{0}) config(s)\n📁 %{2}"
   deploy_fail_xhttp_tls: "TLS XHTTP creation failed"
-  one_click_grey_cloud_notice: "⚠️ One-click deploy will create both H2 (TCP/443) and H3 (UDP/443).\n• The domain must be DNS only (grey cloud) and resolve directly to this server.\n• Behind the orange cloud Cloudflare does not support HTTP/3 to origin, so H3 will not work."
+  one_click_grey_cloud_notice: "⚠️ One-click deploy will create both H2 (TCP/443) and H3 (UDP/443).\n• The domain must be DNS only (grey cloud) and resolve directly to this server.\n• Behind the orange cloud Cloudflare does not support HTTP/3 to origin, so H3 will not work.\n• H2 runs grey-cloud ECH: the server writes echServerKeys and the share link carries ech=, which requires a TLS 1.3-capable client; old links still work."
   bbr3_confirm_warn: "⚠️ <b>WARNING: Third-Party Kernel Risk</b>\n\nBBR3 uses an untested third-party kernel (XanMod) which may cause:\n- System failure to boot\n- Data loss\n- Complete server unavailability\n\n<b>Risk far outweighs any benefits. Proceed with extreme caution!</b>"
   bbr3_confirm_btn: "⚠️ I Understand, Install Anyway"
   bbr3_cancel: "Cancel"
