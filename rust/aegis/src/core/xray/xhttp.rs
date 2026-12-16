@@ -3,10 +3,10 @@ use rand::RngExt;
 
 use rand::rngs::StdRng;
 
-use super::config::{ConfigManager, Proto, XhttpAlpn};
+use super::config::{CLOUDFLARE_ECH_CONFIG, ConfigManager, Proto, XhttpAlpn};
 use crate::core::security::acme::AcmeManager;
 use crate::core::security::acme::CertPaths;
-use crate::core::types::{BatchCreationResult, IpVersion};
+use crate::core::types::{BatchCreationResult, DnsProvider, IpVersion};
 
 impl ConfigManager {
     pub async fn batch_create_xhttp_reality_enhanced(
@@ -115,6 +115,8 @@ impl ConfigManager {
             );
         }
 
+        let ech_config = xhttp_ech_config(alpn, provider);
+
         let probe = port_policy(alpn);
 
         let (decryption, encryption) = ConfigManager::generate_vless_encryption_keys().await?;
@@ -171,6 +173,7 @@ impl ConfigManager {
                 alpn,
                 &decryption,
                 &encryption,
+                ech_config,
             );
 
             batch_configs.push(config);
@@ -191,6 +194,17 @@ impl ConfigManager {
         }
 
         ConfigManager::create_standalone_config(batch_configs, links, Proto::XHTTP).await
+    }
+}
+
+/// ECH 只对 Cloudflare 的 H2 TLS 链接下发，H3 与其他 provider 不带。
+pub(crate) fn xhttp_ech_config(
+    alpn: XhttpAlpn,
+    provider: Option<crate::core::types::DnsProvider>,
+) -> Option<&'static str> {
+    match (alpn, provider) {
+        (XhttpAlpn::H2, Some(DnsProvider::Cloudflare)) => Some(CLOUDFLARE_ECH_CONFIG),
+        _ => None,
     }
 }
 
@@ -225,6 +239,23 @@ mod tests {
     }
 
     #[test]
+    fn ech_config_only_for_cloudflare_h2() {
+        assert_eq!(
+            super::xhttp_ech_config(XhttpAlpn::H2, Some(DnsProvider::Cloudflare)),
+            Some(super::CLOUDFLARE_ECH_CONFIG)
+        );
+        assert_eq!(
+            super::xhttp_ech_config(XhttpAlpn::H2, Some(DnsProvider::Route53)),
+            None
+        );
+        assert_eq!(super::xhttp_ech_config(XhttpAlpn::H2, None), None);
+        assert_eq!(
+            super::xhttp_ech_config(XhttpAlpn::H3, Some(DnsProvider::Cloudflare)),
+            None
+        );
+    }
+
+    #[test]
     fn build_tls_node_returns_matching_config_and_link() {
         let certs = CertPaths {
             fullchain: "full.pem".into(),
@@ -240,6 +271,7 @@ mod tests {
             "/xhttp_test",
             TEST_DECRYPTION,
             TEST_ENCRYPTION,
+            None,
         );
         assert_eq!(config["port"], 2053);
         assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
@@ -274,6 +306,7 @@ mod tests {
                 "/cdn_test",
                 TEST_DECRYPTION,
                 TEST_ENCRYPTION,
+                None,
             );
             assert_eq!(config["port"], port, "port mismatch for index {i}");
             assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
