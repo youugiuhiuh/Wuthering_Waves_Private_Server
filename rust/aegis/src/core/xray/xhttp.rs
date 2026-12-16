@@ -200,7 +200,7 @@ impl ConfigManager {
 /// ECH 只对 Cloudflare 的 H2 TLS 链接下发，H3 与其他 provider 不带。
 pub(crate) fn xhttp_ech_config(
     alpn: XhttpAlpn,
-    provider: Option<crate::core::types::DnsProvider>,
+    provider: Option<DnsProvider>,
 ) -> Option<&'static str> {
     match (alpn, provider) {
         (XhttpAlpn::H2, Some(DnsProvider::Cloudflare)) => Some(CLOUDFLARE_ECH_CONFIG),

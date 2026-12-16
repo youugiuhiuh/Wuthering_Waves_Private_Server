@@ -4856,6 +4856,13 @@ mod tests {
             sent[0]
         );
         assert!(
+            sent[0].contains("Cloudflare")
+                && sent[0].contains("DNS only")
+                && sent[0].contains("ALPN"),
+            "灰云说明应写明 Cloudflare 提供商、DNS only 与 ALPN 限制：{}",
+            sent[0]
+        );
+        assert!(
             adapter.button_data.lock().unwrap().is_empty(),
             "一键部署不应再显示 H2/H3 选择按钮"
         );
@@ -4925,6 +4932,54 @@ mod tests {
                 Some(t!("domain.input_prompt").as_ref()),
                 "{flow} 应发送域名输入提示"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_callback_actions_dispatch_through_handle() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::Standalone),
+            ("one_click", DomainFlowSource::OneClick),
+        ] {
+            let data = format!("u_xhttp_h2_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+            let event = alpn_event(&adapter, &data);
+
+            handle(&event, &state).await.unwrap();
+
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("H2 begin 应经 handle 启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
+
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+        let event = alpn_event(&adapter, "u_xhttp_tls_alpn:standalone:menu");
+        handle(&event, &state).await.unwrap();
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+            "H2 说明页返回应经 handle 回到 ALPN 选择页"
+        );
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        for action in ["h2", "h3", "back"] {
+            let want = format!("u_xhttp_tls_alpn:standalone:{action}");
+            assert!(buttons.contains(&want), "缺少 {want}: {buttons:?}");
         }
     }
 
@@ -5042,10 +5097,25 @@ mod tests {
     #[test]
     fn xhttp_h2_ech_i18n_copies_mention_ech_orange_cloud_and_h3() {
         let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
-        for (loc, orange_cloud) in [
-            ("zh", "橙云"),
-            ("en", "orange cloud"),
-            ("ja", "オレンジクラウド"),
+        for (loc, orange_cloud, condition, direct_tokens) in [
+            (
+                "zh",
+                "橙云",
+                "若使用 Cloudflare",
+                &["DNS only", "解析到本服务器"][..],
+            ),
+            (
+                "en",
+                "orange cloud",
+                "If using the Cloudflare",
+                &["DNS only", "resolve directly to this server"][..],
+            ),
+            (
+                "ja",
+                "オレンジクラウド",
+                "Cloudflare DNS プロバイダー",
+                &["DNS only", "直接解決"][..],
+            ),
         ] {
             let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
                 .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
@@ -5060,12 +5130,30 @@ mod tests {
 
             let notice = value("xhttp_h2_ech_notice");
             assert!(!notice.is_empty(), "{loc} notice empty");
-            for token in ["ECH", "H3", "Cloudflare", orange_cloud] {
+            for token in [
+                "ECH",
+                "H3",
+                "Cloudflare",
+                orange_cloud,
+                "ECHConfig",
+                "1.1.1.1",
+                "DoH",
+            ] {
                 assert!(
                     notice.contains(token),
                     "{loc} notice missing {token}: {notice}"
                 );
             }
+            let conditional_phrase = match loc {
+                "zh" => "DNS 提供商为 Cloudflare",
+                "en" => "DNS provider is Cloudflare",
+                "ja" => "DNS プロバイダーが Cloudflare",
+                _ => unreachable!(),
+            };
+            assert!(
+                notice.contains(conditional_phrase),
+                "{loc} notice not conditional on Cloudflare provider: {notice}"
+            );
             assert!(
                 !notice.contains("%{"),
                 "{loc} notice kept placeholder: {notice}"
@@ -5075,21 +5163,41 @@ mod tests {
                 "{loc} continue empty"
             );
 
-            for key in [
-                "one_click_grey_cloud_notice",
-                "tls_batch_done",
-                "deploy_created_xhttp_tls",
-            ] {
+            for key in ["tls_batch_done", "deploy_created_xhttp_tls"] {
                 let copy = crate::core::i18n::render_for_test(
                     &value(key),
                     &[("0", "1"), ("1", "example.com"), ("2", "/tmp")],
                 );
+                for token in ["ECH", "H3", "Cloudflare", orange_cloud] {
+                    assert!(copy.contains(token), "{loc} {key} missing {token}: {copy}");
+                }
                 assert!(
-                    copy.contains("ECH") && copy.contains("H3"),
-                    "{loc} {key} missing ECH/H3: {copy}"
+                    copy.contains(condition),
+                    "{loc} {key} not conditional on Cloudflare provider: {copy}"
                 );
                 assert!(!copy.contains("%{"), "{loc} {key} kept placeholder: {copy}");
             }
+
+            let one_click = crate::core::i18n::render_for_test(
+                &value("one_click_grey_cloud_notice"),
+                &[("0", "1"), ("1", "example.com"), ("2", "/tmp")],
+            );
+            for token in ["ECH", "H3", "Cloudflare", orange_cloud, "ALPN"] {
+                assert!(
+                    one_click.contains(token),
+                    "{loc} one_click_grey_cloud_notice missing {token}: {one_click}"
+                );
+            }
+            for token in direct_tokens {
+                assert!(
+                    one_click.contains(token),
+                    "{loc} one_click_grey_cloud_notice missing {token}: {one_click}"
+                );
+            }
+            assert!(
+                !one_click.contains("%{"),
+                "{loc} one_click_grey_cloud_notice kept placeholder: {one_click}"
+            );
         }
     }
 
