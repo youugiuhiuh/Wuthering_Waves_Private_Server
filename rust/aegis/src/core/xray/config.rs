@@ -99,7 +99,8 @@ impl XhttpAlpn {
 
     fn min_version(self) -> &'static str {
         match self {
-            Self::H2 => "1.2",
+            // ECH 依赖 TLS 1.3 的 EncryptedExtensions；H2 也必须 1.3。
+            Self::H2 => "1.3",
             Self::H3 => "1.3",
         }
     }
@@ -122,6 +123,22 @@ impl XhttpAlpn {
             Self::H3 => "h3",
         }
     }
+}
+
+/// 灰云（Xray 自建）ECH 的 public_name：传给 `xray tls ech --serverName`。
+pub(crate) const XHTTP_ECH_PUBLIC_NAME: &str = "cloudflare-ech.com";
+/// 橙云（Cloudflare 代理）ECH：客户端从该 DoH 端点取 serverName 的 HTTPS 记录 `ech=`。
+pub(crate) const XHTTP_ORANGE_ECH_DNS_URL: &str = "https://1.1.1.1/dns-query";
+
+/// XHTTP TLS H2 的 ECH 来源模式。
+///
+/// H3（QUIC）不支持 ECH，批量生成时忽略该模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Orange 由 handlers 在探测到 HTTPS 记录含 ech= 后选择
+pub(crate) enum XhttpEchMode {
+    None,
+    Grey,
+    Orange,
 }
 
 /// XHTTP 流量填充参数：把 HTTP 头和 query key 伪装成网关/部署自定义命名。
@@ -458,6 +475,14 @@ impl ConfigManager {
         }
     }
 
+    /// 生成灰云（Xray 自建）ECH 密钥对：`(config_list, server_keys)`。
+    pub(crate) async fn generate_ech_keys() -> Result<(String, String)> {
+        let stdout =
+            run_wwps_core_cmd(&["tls", "ech", "--serverName", XHTTP_ECH_PUBLIC_NAME]).await?;
+        parse_ech_key_output(&stdout)
+            .ok_or_else(|| anyhow!("Failed to parse ECH keys from xray output"))
+    }
+
     pub(crate) fn generate_random_short_id() -> String {
         let mut rng = rand::make_rng::<StdRng>();
         format!("{:016x}", rng.random::<u64>())
@@ -519,6 +544,7 @@ impl ConfigManager {
         path: &str,
         decryption: &str,
         padding: &XhttpPadding,
+        ech_server_keys: Option<&str>,
     ) -> Value {
         Self::build_tls_xhttp_inbound_with_alpn(
             tag,
@@ -532,6 +558,7 @@ impl ConfigManager {
             XhttpAlpn::H2,
             decryption,
             padding,
+            ech_server_keys,
         )
     }
 
@@ -548,6 +575,7 @@ impl ConfigManager {
         alpn: XhttpAlpn,
         decryption: &str,
         padding: &XhttpPadding,
+        ech_server_keys: Option<&str>,
     ) -> Value {
         let listen_ip = match ip_version {
             IpVersion::IPv4 => "0.0.0.0",
@@ -580,6 +608,13 @@ impl ConfigManager {
         ) {
             settings.extend(extra);
         }
+        // 灰云 ECH：服务端下发自身 ECH 密钥，让客户端用 ECH 握手到源站。
+        // H3（QUIC）不支持 ECH，即使传入也忽略。
+        if alpn == XhttpAlpn::H2
+            && let Some(keys) = ech_server_keys
+        {
+            stream_settings["tlsSettings"]["echServerKeys"] = json!(keys);
+        }
         if alpn == XhttpAlpn::H3 {
             // 默认 100 条 QUIC 流会让新会话等待（XTLS/Xray-core#7397）。
             stream_settings["finalmask"] = json!({
@@ -608,7 +643,7 @@ impl ConfigManager {
         })
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn generate_client_link_tls(
         uuid: &str,
         domain: &str,
@@ -617,6 +652,7 @@ impl ConfigManager {
         path: &str,
         encryption: &str,
         padding: &XhttpPadding,
+        ech_config: Option<&str>,
     ) -> String {
         Self::generate_client_link_tls_with_alpn(
             uuid,
@@ -627,6 +663,7 @@ impl ConfigManager {
             XhttpAlpn::H2,
             encryption,
             padding,
+            ech_config,
         )
     }
 
@@ -640,6 +677,7 @@ impl ConfigManager {
         alpn: XhttpAlpn,
         encryption: &str,
         padding: &XhttpPadding,
+        ech_config: Option<&str>,
     ) -> String {
         let domain = AcmeManager::validate_domain(domain).expect("domain must be valid ASCII");
         let encoded_sni = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
@@ -653,9 +691,9 @@ impl ConfigManager {
         )
         .to_string();
 
-        format!(
+        let mut link = format!(
             // 链接同样显式带 `mode`，避免客户端按 `auto` 选中错误模式（同 #4359）。
-            "vless://{}@{}:{}?encryption={}&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}#{}",
+            "vless://{}@{}:{}?encryption={}&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}",
             uuid,
             domain,
             port,
@@ -666,8 +704,15 @@ impl ConfigManager {
             encoded_path,
             alpn.mode(),
             encoded_extra,
-            encoded_email
-        )
+        );
+        // `ech` 只能位于 `extra` 之后、`#email` 之前；H3 不支持 ECH 直接忽略。
+        if alpn == XhttpAlpn::H2
+            && let Some(ech) = ech_config
+        {
+            let encoded_ech = utf8_percent_encode(ech, NON_ALPHANUMERIC).to_string();
+            link.push_str(&format!("&ech={}", encoded_ech));
+        }
+        format!("{}#{}", link, encoded_email)
     }
 
     #[allow(dead_code, clippy::too_many_arguments)]
@@ -681,6 +726,8 @@ impl ConfigManager {
         path: &str,
         decryption: &str,
         encryption: &str,
+        ech_server_keys: Option<&str>,
+        ech_config: Option<&str>,
     ) -> (Value, String) {
         Self::build_tls_xhttp_node_with_alpn(
             index,
@@ -693,6 +740,8 @@ impl ConfigManager {
             XhttpAlpn::H2,
             decryption,
             encryption,
+            ech_server_keys,
+            ech_config,
         )
     }
 
@@ -708,6 +757,8 @@ impl ConfigManager {
         alpn: XhttpAlpn,
         decryption: &str,
         encryption: &str,
+        ech_server_keys: Option<&str>,
+        ech_config: Option<&str>,
     ) -> (Value, String) {
         let uuid_short = Self::uuid_short_prefix(uuid);
         let (email, tag) = match alpn {
@@ -723,10 +774,21 @@ impl ConfigManager {
 
         let padding = XhttpPadding::random();
         let config = Self::build_tls_xhttp_inbound_with_alpn(
-            &tag, port, uuid, &email, domain, certs, ip_version, path, alpn, decryption, &padding,
+            &tag,
+            port,
+            uuid,
+            &email,
+            domain,
+            certs,
+            ip_version,
+            path,
+            alpn,
+            decryption,
+            &padding,
+            ech_server_keys,
         );
         let link = Self::generate_client_link_tls_with_alpn(
-            uuid, domain, port, &email, path, alpn, encryption, &padding,
+            uuid, domain, port, &email, path, alpn, encryption, &padding, ech_config,
         );
         (config, link)
     }
@@ -1855,6 +1917,40 @@ impl ConfigManager {
     }
 }
 
+/// 取 `label:` 之后第一个非空行（同行的剩余内容也算）。
+fn ech_value_after_label(stdout: &str, label: &str) -> Option<String> {
+    let mut lines = stdout.lines();
+    while let Some(line) = lines.next() {
+        if let Some(rest) = line.trim().strip_prefix(label) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+            return lines
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string);
+        }
+    }
+    None
+}
+
+/// 解析 `xray tls ech --serverName X` 输出，返回 `(config_list, server_keys)`。
+///
+/// 输出形如：
+/// ```text
+/// ECH config list:
+/// <base64>
+/// ECH server keys:
+/// <base64>
+/// ```
+pub(crate) fn parse_ech_key_output(stdout: &str) -> Option<(String, String)> {
+    Some((
+        ech_value_after_label(stdout, "ECH config list:")?,
+        ech_value_after_label(stdout, "ECH server keys:")?,
+    ))
+}
+
 pub(crate) async fn run_wwps_core_cmd(args: &[&str]) -> Result<String> {
     let (status, stdout, stderr) =
         run_cmd_output(xray::BIN, args, ConfigManager::TIMEOUT_WWPS_CORE).await?;
@@ -2483,6 +2579,7 @@ mod tests {
             "/xhttp_a b",
             TEST_DECRYPTION,
             &test_padding(),
+            None,
         );
         assert_eq!(value["settings"]["decryption"], TEST_DECRYPTION);
         assert_eq!(value["streamSettings"]["security"], "tls");
@@ -2496,7 +2593,7 @@ mod tests {
             value["streamSettings"]["tlsSettings"]["alpn"],
             json!(["h2", "http/1.1"])
         );
-        assert_eq!(value["streamSettings"]["tlsSettings"]["minVersion"], "1.2");
+        assert_eq!(value["streamSettings"]["tlsSettings"]["minVersion"], "1.3");
         assert!(value["streamSettings"].get("finalmask").is_none());
     }
 
@@ -2518,6 +2615,7 @@ mod tests {
             XhttpAlpn::H3,
             TEST_DECRYPTION,
             &test_padding(),
+            None,
         );
         assert_eq!(value["settings"]["decryption"], TEST_DECRYPTION);
         let stream = &value["streamSettings"];
@@ -2542,6 +2640,7 @@ mod tests {
             XhttpAlpn::H3,
             TEST_ENCRYPTION,
             &test_padding(),
+            None,
         );
         assert!(link.contains("alpn=h3"), "实际: {link}");
         assert!(link.contains("mode=stream-one"), "实际: {link}");
@@ -2575,6 +2674,8 @@ mod tests {
             XhttpAlpn::H3,
             TEST_DECRYPTION,
             TEST_ENCRYPTION,
+            None,
+            None,
         );
         assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
         assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
@@ -2615,6 +2716,7 @@ mod tests {
             "/events/abc123",
             TEST_DECRYPTION,
             &test_padding(),
+            None,
         );
         assert_eq!(
             value["streamSettings"]["xhttpSettings"]["mode"], "packet-up",
@@ -2633,6 +2735,7 @@ mod tests {
             "/events/abc123",
             TEST_ENCRYPTION,
             &test_padding(),
+            None,
         );
         assert!(
             link.contains("encryption=testencryptionkey"),
@@ -2683,6 +2786,7 @@ mod tests {
             "/xhttp_a b",
             TEST_ENCRYPTION,
             &padding,
+            None,
         );
         assert!(
             link.starts_with("vless://uuid@example.com:2053?encryption=testencryptionkey&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra="),
@@ -2722,6 +2826,8 @@ mod tests {
                 alpn,
                 TEST_DECRYPTION,
                 TEST_ENCRYPTION,
+                None,
+                None,
             );
             assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
             assert!(link.contains("encryption=testencryptionkey"));
@@ -2787,6 +2893,7 @@ mod tests {
                 "/events/abc123",
                 key,
                 &test_padding(),
+                None,
             ),
             ConfigManager::generate_client_link_tls_with_alpn(
                 "uuid",
@@ -2797,6 +2904,7 @@ mod tests {
                 XhttpAlpn::H3,
                 key,
                 &test_padding(),
+                None,
             ),
         ];
         for link in links {
@@ -2876,7 +2984,8 @@ mod tests {
         };
         let h2 = build(XhttpAlpn::H2, Some("server-keys-b64"));
         assert_eq!(
-            h2["streamSettings"]["tlsSettings"]["echServerKeys"], "server-keys-b64"
+            h2["streamSettings"]["tlsSettings"]["echServerKeys"],
+            "server-keys-b64"
         );
         let h2_no = build(XhttpAlpn::H2, None);
         assert!(
@@ -2916,7 +3025,9 @@ mod tests {
             .find_map(|kv| kv.strip_prefix("ech="))
             .expect("H2 链接应带 ech 参数");
         assert!(
-            encoded.chars().all(|c| c.is_ascii_alphanumeric() || c == '%'),
+            encoded
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '%'),
             "ech 参数必须 URL 编码: {encoded}"
         );
         assert_eq!(
@@ -2925,7 +3036,10 @@ mod tests {
             "ech 解码后应等于 ECHConfigList"
         );
         let link_none = build_link(XhttpAlpn::H2, None);
-        assert!(!link_none.contains("ech="), "无 ech 配置不应带参数: {link_none}");
+        assert!(
+            !link_none.contains("ech="),
+            "无 ech 配置不应带参数: {link_none}"
+        );
         let link_h3 = build_link(XhttpAlpn::H3, Some(ech));
         assert!(!link_h3.contains("ech="), "H3 不应带 ech 参数: {link_h3}");
     }
@@ -2951,7 +3065,8 @@ mod tests {
             Some("config-list-b64"),
         );
         assert_eq!(
-            config["streamSettings"]["tlsSettings"]["echServerKeys"], "server-keys-b64"
+            config["streamSettings"]["tlsSettings"]["echServerKeys"],
+            "server-keys-b64"
         );
         assert!(
             link.contains("&ech=config%2Dlist%2Db64"),

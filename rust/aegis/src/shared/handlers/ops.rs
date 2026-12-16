@@ -6,7 +6,7 @@ use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::system::operations::{Operations, REBOOT_FLAG, try_begin_exclusive_op};
 use crate::core::system::upgrade::UpgradeManager;
 use crate::core::types::IpVersion;
-use crate::core::xray::config::{ConfigManager, XhttpAlpn};
+use crate::core::xray::config::{ConfigManager, XhttpAlpn, XhttpEchMode};
 use crate::core::xray::installer::RealityInstallerInternal;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
 use rust_i18n::t;
@@ -692,7 +692,11 @@ pub async fn run_one_click(
                 let mut tls_created = 0usize;
                 for alpn in tls_alpns_for_plan(plan) {
                     match ConfigManager::batch_create_xhttp_tls_enhanced(
-                        domain, cert_paths, ip_version, *alpn,
+                        domain,
+                        cert_paths,
+                        ip_version,
+                        *alpn,
+                        XhttpEchMode::Grey,
                     )
                     .await
                     {

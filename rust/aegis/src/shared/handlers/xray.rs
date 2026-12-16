@@ -9,7 +9,7 @@ use crate::core::system::SystemMonitor;
 use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::system::operations::try_begin_exclusive_op;
 use crate::core::types::{DomainFlowSource, DomainInputState, DomainInputStep, IpVersion};
-use crate::core::xray::config::XhttpAlpn;
+use crate::core::xray::config::{XhttpAlpn, XhttpEchMode};
 use crate::core::xray::installer::{RealityInstallOutcome, RealityInstaller};
 use crate::core::xray::routing::{RoutingManager, RuleDef};
 use crate::core::xray::xdns::{
@@ -78,8 +78,14 @@ pub async fn run_standalone_xhttp_tls(
         )
         .await;
 
-    let res =
-        ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, alpn).await;
+    let res = ConfigManager::batch_create_xhttp_tls_enhanced(
+        &domain,
+        &certs,
+        ip_version,
+        alpn,
+        XhttpEchMode::None,
+    )
+    .await;
 
     match res {
         Ok(result) => {
