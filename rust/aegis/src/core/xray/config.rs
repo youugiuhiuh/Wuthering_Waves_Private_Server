@@ -2817,6 +2817,149 @@ mod tests {
     }
 
     #[test]
+    fn parse_ech_key_output_reads_config_list_and_server_keys() {
+        let stdout = "ECH config list: \nAEX+DQBB-test==\nECH server keys: \nAEX+DQBB-keys==\n";
+        assert_eq!(
+            super::parse_ech_key_output(stdout),
+            Some(("AEX+DQBB-test==".to_string(), "AEX+DQBB-keys==".to_string()))
+        );
+        assert_eq!(super::parse_ech_key_output("garbage\n"), None);
+        assert_eq!(super::parse_ech_key_output(""), None);
+    }
+
+    #[test]
+    fn tls_xhttp_h2_inbound_min_version_is_tls13() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let value = ConfigManager::build_tls_xhttp_inbound(
+            "XHTTP-abcd-0",
+            443,
+            "uuid",
+            "mail",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            TEST_DECRYPTION,
+            &test_padding(),
+            None,
+        );
+        assert_eq!(
+            value["streamSettings"]["tlsSettings"]["minVersion"], "1.3",
+            "H2 ECH 需要 TLS 1.3"
+        );
+    }
+
+    #[test]
+    fn grey_ech_inbound_sets_ech_server_keys_for_h2_only() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let build = |alpn: XhttpAlpn, keys: Option<&str>| {
+            ConfigManager::build_tls_xhttp_inbound_with_alpn(
+                "XHTTP-abcd-0",
+                443,
+                "uuid",
+                "mail",
+                "example.com",
+                &certs,
+                IpVersion::IPv4,
+                "/events/abc123",
+                alpn,
+                TEST_DECRYPTION,
+                &test_padding(),
+                keys,
+            )
+        };
+        let h2 = build(XhttpAlpn::H2, Some("server-keys-b64"));
+        assert_eq!(
+            h2["streamSettings"]["tlsSettings"]["echServerKeys"], "server-keys-b64"
+        );
+        let h2_no = build(XhttpAlpn::H2, None);
+        assert!(
+            h2_no["streamSettings"]["tlsSettings"]
+                .get("echServerKeys")
+                .is_none()
+        );
+        let h3 = build(XhttpAlpn::H3, Some("server-keys-b64"));
+        assert!(
+            h3["streamSettings"]["tlsSettings"]
+                .get("echServerKeys")
+                .is_none(),
+            "H3 不支持 ECH"
+        );
+    }
+
+    #[test]
+    fn tls_xhttp_h2_link_carries_encoded_ech_config() {
+        let ech = "AEX+DQBB/Ech=Config==";
+        let build_link = |alpn: XhttpAlpn, ech_config: Option<&str>| {
+            ConfigManager::generate_client_link_tls_with_alpn(
+                "uuid",
+                "example.com",
+                443,
+                "mail",
+                "/events/abc123",
+                alpn,
+                TEST_ENCRYPTION,
+                &test_padding(),
+                ech_config,
+            )
+        };
+        let link = build_link(XhttpAlpn::H2, Some(ech));
+        let query = link.split('?').nth(1).unwrap().split('#').next().unwrap();
+        let encoded = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("ech="))
+            .expect("H2 链接应带 ech 参数");
+        assert!(
+            encoded.chars().all(|c| c.is_ascii_alphanumeric() || c == '%'),
+            "ech 参数必须 URL 编码: {encoded}"
+        );
+        assert_eq!(
+            percent_decode_str(encoded).decode_utf8().unwrap(),
+            ech,
+            "ech 解码后应等于 ECHConfigList"
+        );
+        let link_none = build_link(XhttpAlpn::H2, None);
+        assert!(!link_none.contains("ech="), "无 ech 配置不应带参数: {link_none}");
+        let link_h3 = build_link(XhttpAlpn::H3, Some(ech));
+        assert!(!link_h3.contains("ech="), "H3 不应带 ech 参数: {link_h3}");
+    }
+
+    #[test]
+    fn tls_xhttp_node_with_ech_wires_both_sides() {
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let (config, link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+            0,
+            443,
+            "12345678-abcd-4abc-8def-1234567890ab",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_DECRYPTION,
+            TEST_ENCRYPTION,
+            Some("server-keys-b64"),
+            Some("config-list-b64"),
+        );
+        assert_eq!(
+            config["streamSettings"]["tlsSettings"]["echServerKeys"], "server-keys-b64"
+        );
+        assert!(
+            link.contains("&ech=config%2Dlist%2Db64"),
+            "链接应带编码后的 config list: {link}"
+        );
+    }
+
+    #[test]
     fn test_kcp_mask_brief_all_variants() {
         let variants = KcpMask::all_variants();
         assert_eq!(variants.len(), 13);
