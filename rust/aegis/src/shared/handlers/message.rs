@@ -112,6 +112,7 @@ pub async fn handle_message(
             DomainFlowSource::Standalone
             | DomainFlowSource::OneClick
             | DomainFlowSource::OneClickH3
+            | DomainFlowSource::XhttpH2Grey
             | DomainFlowSource::XhttpH3 => {}
         }
 

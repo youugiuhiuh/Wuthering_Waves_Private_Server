@@ -59,6 +59,37 @@ pub async fn run_standalone_xhttp_tls(
         .unwrap_or(0);
 
     let alpn = alpn_for_source(source);
+    // 灰云 H2：Xray 自建 ECH；橙云 H2（Standalone）：先探测域名 HTTPS 记录是否已发布
+    // `ech=`，没有则降级为不加 ECH 并提示用户（否则客户端会硬失败）；H3 不支持 ECH。
+    let ech_mode = match source {
+        DomainFlowSource::XhttpH2Grey => XhttpEchMode::Grey,
+        DomainFlowSource::Standalone => {
+            if crate::core::xray::xhttp::domain_https_record_has_ech(&domain).await {
+                XhttpEchMode::Orange
+            } else {
+                log::info!(
+                    "橙云 H2 未探测到 HTTPS 记录中的 ech=，降级为不加 ECH: {}",
+                    domain
+                );
+                if let Err(e) = adapter
+                    .send_message(
+                        &target,
+                        MessageContent {
+                            text: t!("xray.xhttp_orange_ech_skipped", "0" => domain.as_str())
+                                .into_owned(),
+                            markup: None,
+                        },
+                    )
+                    .await
+                {
+                    log::warn!("发送橙云 ECH 缺失提示失败: {e}");
+                }
+                XhttpEchMode::None
+            }
+        }
+        DomainFlowSource::XhttpH3 => XhttpEchMode::None,
+        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH2Grey / XhttpH3"),
+    };
     let _ = adapter
         .send_message(
             &target,
@@ -78,14 +109,9 @@ pub async fn run_standalone_xhttp_tls(
         )
         .await;
 
-    let res = ConfigManager::batch_create_xhttp_tls_enhanced(
-        &domain,
-        &certs,
-        ip_version,
-        alpn,
-        XhttpEchMode::None,
-    )
-    .await;
+    let res =
+        ConfigManager::batch_create_xhttp_tls_enhanced(&domain, &certs, ip_version, alpn, ech_mode)
+            .await;
 
     match res {
         Ok(result) => {
@@ -483,6 +509,7 @@ pub async fn show_domain_choice(event: &CallbackEvent, source: DomainFlowSource)
         DomainFlowSource::CustomAllowlistCheck => "custom_allowlist_check",
         // XDNS 走自己的对话框（域名 → 解析器），不经过「是否申请证书」这个选择。
         DomainFlowSource::Xdns => "xdns",
+        DomainFlowSource::XhttpH2Grey => "standalone_grey",
         DomainFlowSource::XhttpH3 => "xhttp_h3",
         DomainFlowSource::OneClickH3 => "one_click_h3",
     };
@@ -516,6 +543,7 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
         .or_else(|| data.strip_prefix("xhttp_domain_no:"))?;
     match source {
         "standalone" => Some(DomainFlowSource::Standalone),
+        "standalone_grey" => Some(DomainFlowSource::XhttpH2Grey),
         "one_click" => Some(DomainFlowSource::OneClick),
         "one_click_h3" => Some(DomainFlowSource::OneClickH3),
         "xhttp_h3" => Some(DomainFlowSource::XhttpH3),
@@ -525,9 +553,9 @@ fn parse_domain_source(data: &str) -> Option<DomainFlowSource> {
 
 fn alpn_for_source(source: DomainFlowSource) -> XhttpAlpn {
     match source {
-        DomainFlowSource::Standalone => XhttpAlpn::H2,
+        DomainFlowSource::Standalone | DomainFlowSource::XhttpH2Grey => XhttpAlpn::H2,
         DomainFlowSource::XhttpH3 => XhttpAlpn::H3,
-        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH3"),
+        _ => unreachable!("run_standalone_xhttp_tls 只处理 Standalone / XhttpH2Grey / XhttpH3"),
     }
 }
 
@@ -2316,6 +2344,7 @@ fn tls_alpn_flow(source: DomainFlowSource) -> Option<&'static str> {
 fn domain_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
     match flow {
         "standalone" => Some(DomainFlowSource::Standalone),
+        "standalone_grey" => Some(DomainFlowSource::XhttpH2Grey),
         "one_click" => Some(DomainFlowSource::OneClick),
         _ => None,
     }
@@ -2329,7 +2358,7 @@ fn h3_source_for_flow(flow: &str) -> Option<DomainFlowSource> {
     }
 }
 
-/// `u_xhttp_tls_alpn:<flow>:<h2|h3|back>`
+/// `u_xhttp_tls_alpn:<flow>:<h2_grey|h2|h3|menu|back>`
 fn parse_tls_alpn_choice(data: &str) -> Option<(&str, &str)> {
     data.strip_prefix("u_xhttp_tls_alpn:")?.split_once(':')
 }
@@ -2338,14 +2367,18 @@ async fn show_tls_alpn_choice(event: &CallbackEvent, flow: &str) -> HandlerResul
     let rows = vec![
         vec![
             InlineButton {
+                text: t!("xray.xhttp_tls_alpn_h2_grey").into(),
+                data: format!("u_xhttp_tls_alpn:{flow}:h2_grey"),
+            },
+            InlineButton {
                 text: t!("xray.xhttp_tls_alpn_h2").into(),
                 data: format!("u_xhttp_tls_alpn:{flow}:h2"),
             },
-            InlineButton {
-                text: t!("xray.xhttp_tls_alpn_h3").into(),
-                data: format!("u_xhttp_tls_alpn:{flow}:h3"),
-            },
         ],
+        vec![InlineButton {
+            text: t!("xray.xhttp_tls_alpn_h3").into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:h3"),
+        }],
         vec![InlineButton {
             text: t!("menu.back").into(),
             data: format!("u_xhttp_tls_alpn:{flow}:back"),
@@ -2411,6 +2444,32 @@ async fn show_h3_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
+/// 灰云 H2 ECH 前置说明：与服务端自建 ECH 密钥相关，确认后才能进入域名输入。
+async fn show_h2_grey_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.xhttp_h3_continue").into(),
+            data: format!("u_xhttp_h2_grey_begin:{flow}"),
+        }],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:menu"),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xhttp_h2_ech_notice").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
 async fn handle_tls_alpn_choice(
     event: &CallbackEvent,
     state: &AppState,
@@ -2423,12 +2482,24 @@ async fn handle_tls_alpn_choice(
         return Ok(HandlerAction::Done);
     };
     match choice {
+        "h2_grey" => show_h2_grey_notice(event, flow).await,
         "h2" => start_domain_flow(event, state, source).await,
         "h3" => show_h3_notice(event, flow).await,
         "menu" => show_tls_alpn_choice(event, flow).await,
         "back" => show_domain_choice(event, source).await,
         _ => Ok(HandlerAction::Done),
     }
+}
+
+async fn handle_xhttp_h2_grey_begin(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    if data.strip_prefix("u_xhttp_h2_grey_begin:").is_none() {
+        return Ok(HandlerAction::Done);
+    }
+    start_domain_flow(event, state, DomainFlowSource::XhttpH2Grey).await
 }
 
 async fn handle_xhttp_h3_begin(
@@ -4369,6 +4440,9 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_batch_exec:") => handle_batch_exec(event).await,
         "u_xhttp_batch_init" => handle_xhttp_batch_init(event).await,
         d if d.starts_with("u_xhttp_tls_alpn:") => handle_tls_alpn_choice(event, state, d).await,
+        d if d.starts_with("u_xhttp_h2_grey_begin:") => {
+            handle_xhttp_h2_grey_begin(event, state, d).await
+        }
         d if d.starts_with("u_xhttp_h3_begin:") => handle_xhttp_h3_begin(event, state, d).await,
         d if d.starts_with("u_xhttp_batch_ip_init:") => handle_xhttp_batch_ip_init(event).await,
         d if d.starts_with("u_xhttp_batch_exec:") => handle_xhttp_batch_exec(event).await,
@@ -4714,8 +4788,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_domain_source_accepts_xhttp_h2_grey() {
+        assert_eq!(
+            parse_domain_source("xhttp_domain_yes:standalone_grey"),
+            Some(DomainFlowSource::XhttpH2Grey)
+        );
+        assert_eq!(
+            parse_domain_source("xhttp_domain_no:standalone_grey"),
+            Some(DomainFlowSource::XhttpH2Grey)
+        );
+        assert_eq!(
+            domain_source_for_flow("standalone_grey"),
+            Some(DomainFlowSource::XhttpH2Grey)
+        );
+    }
+
+    #[test]
     fn standalone_xhttp_alpn_mapping() {
         assert_eq!(alpn_for_source(DomainFlowSource::Standalone), XhttpAlpn::H2);
+        assert_eq!(
+            alpn_for_source(DomainFlowSource::XhttpH2Grey),
+            XhttpAlpn::H2
+        );
         assert_eq!(alpn_for_source(DomainFlowSource::XhttpH3), XhttpAlpn::H3);
     }
 
@@ -4785,7 +4879,7 @@ mod tests {
             "standalone 应显示 ALPN 选择标题"
         );
         let buttons = adapter.button_data.lock().unwrap().clone();
-        for action in ["h2", "h3", "back"] {
+        for action in ["h2_grey", "h2", "h3", "back"] {
             let want = format!("u_xhttp_tls_alpn:standalone:{action}");
             assert!(buttons.contains(&want), "缺少 {want}: {buttons:?}");
         }
@@ -4854,6 +4948,36 @@ mod tests {
                 sent.last().map(String::as_str),
                 Some(t!("domain.input_prompt").as_ref()),
                 "{flow} 应发送域名输入提示"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_grey_alpn_shows_notice_with_flow_context() {
+        for flow in ["standalone", "one_click"] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h2_grey")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            let text = sent.last().expect("应显示灰云 H2 ECH 前置说明");
+            assert_eq!(
+                text.as_str(),
+                t!("xray.xhttp_h2_ech_notice").as_ref(),
+                "{flow}"
+            );
+            assert!(
+                text.contains("ECH") && text.contains("DNS only"),
+                "{flow}: {text}"
+            );
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 说明页不应进入域名输入"
+            );
+            assert_eq!(
+                adapter.button_data.lock().unwrap().clone(),
+                vec![
+                    format!("u_xhttp_h2_grey_begin:{flow}"),
+                    format!("u_xhttp_tls_alpn:{flow}:menu"),
+                ],
+                "{flow}"
             );
         }
     }
@@ -4950,9 +5074,19 @@ mod tests {
                 title.contains("TLS") && !title.contains("%{"),
                 "{loc} title: {title}"
             );
-            assert_eq!(value("xhttp_tls_alpn_h2"), "H2 (TCP)", "{loc}");
             assert_eq!(value("xhttp_tls_alpn_h3"), "H3 (QUIC)", "{loc}");
-            for key in ["xhttp_h3_notice", "xhttp_h3_continue", "xhttp_h3_done"] {
+            for key in ["xhttp_tls_alpn_h2", "xhttp_tls_alpn_h2_grey"] {
+                let label = value(key);
+                assert!(!label.is_empty(), "{loc}.yml xray.{key} 为空");
+                assert!(label.contains("ECH"), "{loc} {key}: {label}");
+            }
+            for key in [
+                "xhttp_h3_notice",
+                "xhttp_h3_continue",
+                "xhttp_h3_done",
+                "xhttp_h2_ech_notice",
+                "xhttp_orange_ech_skipped",
+            ] {
                 assert!(!value(key).is_empty(), "{loc}.yml xray.{key} 为空");
             }
             assert!(
@@ -5034,6 +5168,35 @@ mod tests {
             !buttons.contains(&"u_xhttp_h3_init".to_string()),
             "批量菜单不应再有独立 H3 入口: {buttons:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_grey_begin_starts_flow_source_and_prompts() {
+        for flow in ["standalone", "one_click"] {
+            let data = format!("u_xhttp_h2_grey_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+
+            handle_xhttp_h2_grey_begin(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
+
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("应启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (DomainFlowSource::XhttpH2Grey, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
     }
 
     #[tokio::test]

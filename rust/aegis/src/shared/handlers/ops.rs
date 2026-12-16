@@ -1099,6 +1099,22 @@ mod tests {
         );
     }
 
+    /// 回归：一键部署 TLS 分支固定传灰云 ECH 模式（H3 分支由批量函数忽略 ECH）。
+    #[test]
+    fn one_click_tls_branch_passes_grey_ech_mode() {
+        let (_, after_mode) = one_click_mode_split();
+        let call_at = after_mode
+            .find("batch_create_xhttp_tls_enhanced(")
+            .expect("TLS 分支应调用 batch_create_xhttp_tls_enhanced");
+        let call = &after_mode[call_at..];
+        let args = &call[..call.find(".await").expect("调用应结尾为 .await")];
+
+        assert!(
+            args.contains("XhttpEchMode::Grey"),
+            "一键部署 TLS 分支必须传 XhttpEchMode::Grey"
+        );
+    }
+
     /// 回归：H3 成功文案用 `xray.xhttp_h3_done`，H2 仍用
     /// `ops.deploy_created_xhttp_tls`；两个文案必须在各自的 ALPN 分支里。
     #[test]
