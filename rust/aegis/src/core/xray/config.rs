@@ -80,6 +80,8 @@ pub enum Proto {
     XDrive,
 }
 
+pub(crate) const CLOUDFLARE_ECH_CONFIG: &str = "cloudflare-ech.com+https://1.1.1.1/dns-query";
+
 /// XHTTP over TLS 的 ALPN 变体。
 ///
 /// H2 走 TCP（`["h2", "http/1.1"]`），H3 让 Xray 原生监听 UDP/QUIC（`["h3"]`）。
@@ -608,7 +610,7 @@ impl ConfigManager {
         })
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn generate_client_link_tls(
         uuid: &str,
         domain: &str,
@@ -617,6 +619,7 @@ impl ConfigManager {
         path: &str,
         encryption: &str,
         padding: &XhttpPadding,
+        ech_config: Option<&str>,
     ) -> String {
         Self::generate_client_link_tls_with_alpn(
             uuid,
@@ -627,6 +630,7 @@ impl ConfigManager {
             XhttpAlpn::H2,
             encryption,
             padding,
+            ech_config,
         )
     }
 
@@ -640,6 +644,7 @@ impl ConfigManager {
         alpn: XhttpAlpn,
         encryption: &str,
         padding: &XhttpPadding,
+        ech_config: Option<&str>,
     ) -> String {
         let domain = AcmeManager::validate_domain(domain).expect("domain must be valid ASCII");
         let encoded_sni = utf8_percent_encode(&domain, NON_ALPHANUMERIC).to_string();
@@ -652,10 +657,16 @@ impl ConfigManager {
             NON_ALPHANUMERIC,
         )
         .to_string();
+        let ech_segment = match (alpn, ech_config) {
+            (XhttpAlpn::H2, Some(cfg)) => {
+                format!("&ech={}", utf8_percent_encode(cfg, NON_ALPHANUMERIC))
+            }
+            _ => String::new(),
+        };
 
         format!(
             // 链接同样显式带 `mode`，避免客户端按 `auto` 选中错误模式（同 #4359）。
-            "vless://{}@{}:{}?encryption={}&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}&extra={}#{}",
+            "vless://{}@{}:{}?encryption={}&security=tls&sni={}&fp=chrome&alpn={}&type=xhttp&host={}&path={}&mode={}{}&extra={}#{}",
             uuid,
             domain,
             port,
@@ -665,6 +676,7 @@ impl ConfigManager {
             encoded_host,
             encoded_path,
             alpn.mode(),
+            ech_segment,
             encoded_extra,
             encoded_email
         )
@@ -681,6 +693,7 @@ impl ConfigManager {
         path: &str,
         decryption: &str,
         encryption: &str,
+        ech_config: Option<&str>,
     ) -> (Value, String) {
         Self::build_tls_xhttp_node_with_alpn(
             index,
@@ -693,6 +706,7 @@ impl ConfigManager {
             XhttpAlpn::H2,
             decryption,
             encryption,
+            ech_config,
         )
     }
 
@@ -708,6 +722,7 @@ impl ConfigManager {
         alpn: XhttpAlpn,
         decryption: &str,
         encryption: &str,
+        ech_config: Option<&str>,
     ) -> (Value, String) {
         let uuid_short = Self::uuid_short_prefix(uuid);
         let (email, tag) = match alpn {
@@ -726,7 +741,7 @@ impl ConfigManager {
             &tag, port, uuid, &email, domain, certs, ip_version, path, alpn, decryption, &padding,
         );
         let link = Self::generate_client_link_tls_with_alpn(
-            uuid, domain, port, &email, path, alpn, encryption, &padding,
+            uuid, domain, port, &email, path, alpn, encryption, &padding, ech_config,
         );
         (config, link)
     }
@@ -2542,6 +2557,7 @@ mod tests {
             XhttpAlpn::H3,
             TEST_ENCRYPTION,
             &test_padding(),
+            None,
         );
         assert!(link.contains("alpn=h3"), "实际: {link}");
         assert!(link.contains("mode=stream-one"), "实际: {link}");
@@ -2556,6 +2572,101 @@ mod tests {
                 "H3 链接不应包含 {forbidden}: {link}"
             );
         }
+    }
+
+    #[test]
+    fn tls_xhttp_h2_link_carries_ech_and_h3_does_not() {
+        let padding = test_padding();
+        let h2 = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_ENCRYPTION,
+            &padding,
+            Some(super::CLOUDFLARE_ECH_CONFIG),
+        );
+        let encoded = h2
+            .split("&ech=")
+            .nth(1)
+            .expect("H2 链接应包含 ech")
+            .split(['#', '&'])
+            .next()
+            .unwrap();
+        assert_eq!(
+            percent_decode_str(encoded).decode_utf8().unwrap(),
+            super::CLOUDFLARE_ECH_CONFIG
+        );
+
+        let h2_none = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_ENCRYPTION,
+            &padding,
+            None,
+        );
+        assert!(!h2_none.contains("ech="), "实际: {h2_none}");
+
+        let h3 = ConfigManager::generate_client_link_tls_with_alpn(
+            "uuid",
+            "example.com",
+            443,
+            "mail",
+            "/events/abc123",
+            XhttpAlpn::H3,
+            TEST_ENCRYPTION,
+            &padding,
+            Some(super::CLOUDFLARE_ECH_CONFIG),
+        );
+        assert!(!h3.contains("ech="), "实际: {h3}");
+
+        let certs = CertPaths {
+            fullchain: "/root/cert/example.com/fullchain.pem".into(),
+            privkey: "/root/cert/example.com/privkey.pem".into(),
+        };
+        let (h2_config, h2_link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+            0,
+            443,
+            "12345678-abcd-4abc-8def-1234567890ab",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H2,
+            TEST_DECRYPTION,
+            TEST_ENCRYPTION,
+            Some(super::CLOUDFLARE_ECH_CONFIG),
+        );
+        assert!(h2_link.contains("ech="), "实际: {h2_link}");
+        assert_eq!(
+            h2_config["streamSettings"]["tlsSettings"]["alpn"],
+            json!(["h2", "http/1.1"])
+        );
+
+        let (h3_config, h3_link) = ConfigManager::build_tls_xhttp_node_with_alpn(
+            0,
+            443,
+            "12345678-abcd-4abc-8def-1234567890ab",
+            "example.com",
+            &certs,
+            IpVersion::IPv4,
+            "/events/abc123",
+            XhttpAlpn::H3,
+            TEST_DECRYPTION,
+            TEST_ENCRYPTION,
+            Some(super::CLOUDFLARE_ECH_CONFIG),
+        );
+        assert!(!h3_link.contains("ech="), "实际: {h3_link}");
+        assert_eq!(
+            h3_config["streamSettings"]["tlsSettings"]["alpn"],
+            json!(["h3"])
+        );
     }
 
     #[test]
@@ -2575,6 +2686,7 @@ mod tests {
             XhttpAlpn::H3,
             TEST_DECRYPTION,
             TEST_ENCRYPTION,
+            None,
         );
         assert_eq!(config["tag"], "XHTTP-H3-12345678-0");
         assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
@@ -2633,6 +2745,7 @@ mod tests {
             "/events/abc123",
             TEST_ENCRYPTION,
             &test_padding(),
+            None,
         );
         assert!(
             link.contains("encryption=testencryptionkey"),
@@ -2683,6 +2796,7 @@ mod tests {
             "/xhttp_a b",
             TEST_ENCRYPTION,
             &padding,
+            None,
         );
         assert!(
             link.starts_with("vless://uuid@example.com:2053?encryption=testencryptionkey&security=tls&sni=example%2Ecom&fp=chrome&alpn=h2&type=xhttp&host=example%2Ecom&path=%2Fxhttp%5Fa%20b&mode=packet-up&extra="),
@@ -2722,6 +2836,7 @@ mod tests {
                 alpn,
                 TEST_DECRYPTION,
                 TEST_ENCRYPTION,
+                None,
             );
             assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
             assert!(link.contains("encryption=testencryptionkey"));
@@ -2787,6 +2902,7 @@ mod tests {
                 "/events/abc123",
                 key,
                 &test_padding(),
+                None,
             ),
             ConfigManager::generate_client_link_tls_with_alpn(
                 "uuid",
@@ -2797,6 +2913,7 @@ mod tests {
                 XhttpAlpn::H3,
                 key,
                 &test_padding(),
+                None,
             ),
         ];
         for link in links {

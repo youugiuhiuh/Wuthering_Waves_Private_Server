@@ -2380,6 +2380,31 @@ async fn start_domain_flow(
     Ok(HandlerAction::Done)
 }
 
+async fn show_h2_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
+    let rows = vec![
+        vec![InlineButton {
+            text: t!("xray.xhttp_h2_continue").into(),
+            data: format!("u_xhttp_h2_begin:{flow}"),
+        }],
+        vec![InlineButton {
+            text: t!("menu.back").into(),
+            data: format!("u_xhttp_tls_alpn:{flow}:menu"),
+        }],
+    ];
+    event
+        .adapter
+        .edit_message(
+            &event.target,
+            &event.msg_id,
+            MessageContent {
+                text: t!("xray.xhttp_h2_ech_notice").into_owned(),
+                markup: Some(Markup { buttons: rows }),
+            },
+        )
+        .await?;
+    Ok(HandlerAction::Done)
+}
+
 async fn show_h3_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
     let rows = vec![
         vec![InlineButton {
@@ -2405,11 +2430,7 @@ async fn show_h3_notice(event: &CallbackEvent, flow: &str) -> HandlerResult {
     Ok(HandlerAction::Done)
 }
 
-async fn handle_tls_alpn_choice(
-    event: &CallbackEvent,
-    state: &AppState,
-    data: &str,
-) -> HandlerResult {
+async fn handle_tls_alpn_choice(event: &CallbackEvent, data: &str) -> HandlerResult {
     let Some((flow, choice)) = parse_tls_alpn_choice(data) else {
         return Ok(HandlerAction::Done);
     };
@@ -2417,12 +2438,24 @@ async fn handle_tls_alpn_choice(
         return Ok(HandlerAction::Done);
     };
     match choice {
-        "h2" => start_domain_flow(event, state, source).await,
+        "h2" => show_h2_notice(event, flow).await,
         "h3" => show_h3_notice(event, flow).await,
         "menu" => show_tls_alpn_choice(event, flow).await,
         "back" => show_domain_choice(event, source).await,
         _ => Ok(HandlerAction::Done),
     }
+}
+
+async fn handle_xhttp_h2_begin(
+    event: &CallbackEvent,
+    state: &AppState,
+    data: &str,
+) -> HandlerResult {
+    let flow = data.strip_prefix("u_xhttp_h2_begin:").unwrap_or("");
+    let Some(source) = domain_source_for_flow(flow) else {
+        return Ok(HandlerAction::Done);
+    };
+    start_domain_flow(event, state, source).await
 }
 
 async fn handle_xhttp_h3_begin(
@@ -4362,7 +4395,8 @@ pub async fn handle(event: &CallbackEvent, state: &AppState) -> HandlerResult {
         d if d.starts_with("u_batch_ip_init:") => handle_batch_ip_init(event).await,
         d if d.starts_with("u_batch_exec:") => handle_batch_exec(event).await,
         "u_xhttp_batch_init" => handle_xhttp_batch_init(event).await,
-        d if d.starts_with("u_xhttp_tls_alpn:") => handle_tls_alpn_choice(event, state, d).await,
+        d if d.starts_with("u_xhttp_tls_alpn:") => handle_tls_alpn_choice(event, d).await,
+        d if d.starts_with("u_xhttp_h2_begin:") => handle_xhttp_h2_begin(event, state, d).await,
         d if d.starts_with("u_xhttp_h3_begin:") => handle_xhttp_h3_begin(event, state, d).await,
         d if d.starts_with("u_xhttp_batch_ip_init:") => handle_xhttp_batch_ip_init(event).await,
         d if d.starts_with("u_xhttp_batch_exec:") => handle_xhttp_batch_exec(event).await,
@@ -4740,7 +4774,7 @@ mod tests {
     async fn run_alpn(data: &str) -> (Arc<XdriveMockAdapter>, AppState) {
         let adapter = Arc::new(XdriveMockAdapter::default());
         let state = alpn_state(&adapter);
-        handle_tls_alpn_choice(&alpn_event(&adapter, data), &state, data)
+        handle_tls_alpn_choice(&alpn_event(&adapter, data), data)
             .await
             .unwrap();
         (adapter, state)
@@ -4817,6 +4851,18 @@ mod tests {
             sent[0]
         );
         assert!(
+            sent[0].contains("ECH") && sent[0].contains("H3"),
+            "灰云说明应写明 ECH 与 H3 不可用：{}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("Cloudflare")
+                && sent[0].contains("DNS only")
+                && sent[0].contains("ALPN"),
+            "灰云说明应写明 Cloudflare 提供商、DNS only 与 ALPN 限制：{}",
+            sent[0]
+        );
+        assert!(
             adapter.button_data.lock().unwrap().is_empty(),
             "一键部署不应再显示 H2/H3 选择按钮"
         );
@@ -4828,12 +4874,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xhttp_h3_alpn_h2_starts_source_and_prompts() {
+    async fn xhttp_h2_alpn_shows_ech_notice() {
+        for flow in ["standalone", "one_click"] {
+            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h2")).await;
+            let sent = adapter.sent.lock().unwrap().clone();
+            let text = sent.last().expect("应显示 H2 ECH 说明");
+            assert_eq!(
+                text.as_str(),
+                t!("xray.xhttp_h2_ech_notice").as_ref(),
+                "{flow}"
+            );
+            assert!(
+                text.contains("ECH") && text.contains("H3"),
+                "{flow}: {text}"
+            );
+            assert!(
+                state.domain_input_snapshot("42").await.is_none(),
+                "{flow} 说明页不应进入域名输入"
+            );
+            assert_eq!(
+                adapter.button_data.lock().unwrap().clone(),
+                vec![
+                    format!("u_xhttp_h2_begin:{flow}"),
+                    format!("u_xhttp_tls_alpn:{flow}:menu"),
+                ],
+                "{flow}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_begin_starts_flow_source_and_prompts() {
         for (flow, source) in [
             ("standalone", DomainFlowSource::Standalone),
             ("one_click", DomainFlowSource::OneClick),
         ] {
-            let (adapter, state) = run_alpn(&format!("u_xhttp_tls_alpn:{flow}:h2")).await;
+            let data = format!("u_xhttp_h2_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+
+            handle_xhttp_h2_begin(&alpn_event(&adapter, &data), &state, &data)
+                .await
+                .unwrap();
+
             let snapshot = state
                 .domain_input_snapshot("42")
                 .await
@@ -4849,6 +4932,54 @@ mod tests {
                 Some(t!("domain.input_prompt").as_ref()),
                 "{flow} 应发送域名输入提示"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn xhttp_h2_callback_actions_dispatch_through_handle() {
+        for (flow, source) in [
+            ("standalone", DomainFlowSource::Standalone),
+            ("one_click", DomainFlowSource::OneClick),
+        ] {
+            let data = format!("u_xhttp_h2_begin:{flow}");
+            let adapter = Arc::new(XdriveMockAdapter::default());
+            let state = alpn_state(&adapter);
+            let event = alpn_event(&adapter, &data);
+
+            handle(&event, &state).await.unwrap();
+
+            let snapshot = state
+                .domain_input_snapshot("42")
+                .await
+                .expect("H2 begin 应经 handle 启动域名输入");
+            assert_eq!(
+                (snapshot.source, snapshot.step),
+                (source, DomainInputStep::AwaitDomain),
+                "{flow}"
+            );
+            let sent = adapter.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(t!("domain.input_prompt").as_ref()),
+                "{flow} 应发送域名输入提示"
+            );
+        }
+
+        let adapter = Arc::new(XdriveMockAdapter::default());
+        let state = alpn_state(&adapter);
+        let event = alpn_event(&adapter, "u_xhttp_tls_alpn:standalone:menu");
+        handle(&event, &state).await.unwrap();
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(t!("xray.xhttp_tls_alpn_title").as_ref()),
+            "H2 说明页返回应经 handle 回到 ALPN 选择页"
+        );
+        let buttons = adapter.button_data.lock().unwrap().clone();
+        for action in ["h2", "h3", "back"] {
+            let want = format!("u_xhttp_tls_alpn:standalone:{action}");
+            assert!(buttons.contains(&want), "缺少 {want}: {buttons:?}");
         }
     }
 
@@ -4913,14 +5044,15 @@ mod tests {
                 Some(expected_text),
                 "{action}: 返回目标错误"
             );
+            let buttons = adapter.button_data.lock().unwrap().clone();
             assert!(
-                adapter
-                    .button_data
-                    .lock()
-                    .unwrap()
-                    .contains(&expected_button.to_string()),
+                buttons.contains(&expected_button.to_string()),
                 "{action}: 缺少按钮 {expected_button}"
             );
+            if action.ends_with(":menu") {
+                let h2 = format!("u_xhttp_tls_alpn:{}:h2", action.trim_end_matches(":menu"));
+                assert!(buttons.contains(&h2), "{action}: 缺少按钮 {h2}");
+            }
         }
     }
 
@@ -4946,12 +5078,125 @@ mod tests {
             );
             assert_eq!(value("xhttp_tls_alpn_h2"), "H2 (TCP)", "{loc}");
             assert_eq!(value("xhttp_tls_alpn_h3"), "H3 (QUIC)", "{loc}");
-            for key in ["xhttp_h3_notice", "xhttp_h3_continue", "xhttp_h3_done"] {
+            for key in [
+                "xhttp_h3_notice",
+                "xhttp_h3_continue",
+                "xhttp_h3_done",
+                "xhttp_h2_ech_notice",
+                "xhttp_h2_continue",
+            ] {
                 assert!(!value(key).is_empty(), "{loc}.yml xray.{key} 为空");
             }
             assert!(
                 !text.contains("\n  batch_xhttp_h3:"),
                 "{loc}.yml 仍含独立 H3 菜单文案"
+            );
+        }
+    }
+
+    #[test]
+    fn xhttp_h2_ech_i18n_copies_mention_ech_orange_cloud_and_h3() {
+        let i18n_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/resources/i18n");
+        for (loc, orange_cloud, condition, direct_tokens) in [
+            (
+                "zh",
+                "橙云",
+                "若使用 Cloudflare",
+                &["DNS only", "解析到本服务器"][..],
+            ),
+            (
+                "en",
+                "orange cloud",
+                "If using the Cloudflare",
+                &["DNS only", "resolve directly to this server"][..],
+            ),
+            (
+                "ja",
+                "オレンジクラウド",
+                "Cloudflare DNS プロバイダー",
+                &["DNS only", "直接解決"][..],
+            ),
+        ] {
+            let text = std::fs::read_to_string(format!("{i18n_dir}/{loc}.yml"))
+                .unwrap_or_else(|e| panic!("read {loc}.yml: {e}"));
+            let value = |key: &str| -> String {
+                let prefix = format!("  {key}: \"");
+                let line = text
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("{loc}.yml missing {key}"));
+                line[prefix.len()..].trim_end_matches('"').to_string()
+            };
+
+            let notice = value("xhttp_h2_ech_notice");
+            assert!(!notice.is_empty(), "{loc} notice empty");
+            for token in [
+                "ECH",
+                "H3",
+                "Cloudflare",
+                orange_cloud,
+                "ECHConfig",
+                "1.1.1.1",
+                "DoH",
+            ] {
+                assert!(
+                    notice.contains(token),
+                    "{loc} notice missing {token}: {notice}"
+                );
+            }
+            let conditional_phrase = match loc {
+                "zh" => "DNS 提供商为 Cloudflare",
+                "en" => "DNS provider is Cloudflare",
+                "ja" => "DNS プロバイダーが Cloudflare",
+                _ => unreachable!(),
+            };
+            assert!(
+                notice.contains(conditional_phrase),
+                "{loc} notice not conditional on Cloudflare provider: {notice}"
+            );
+            assert!(
+                !notice.contains("%{"),
+                "{loc} notice kept placeholder: {notice}"
+            );
+            assert!(
+                !value("xhttp_h2_continue").is_empty(),
+                "{loc} continue empty"
+            );
+
+            for key in ["tls_batch_done", "deploy_created_xhttp_tls"] {
+                let copy = crate::core::i18n::render_for_test(
+                    &value(key),
+                    &[("0", "1"), ("1", "example.com"), ("2", "/tmp")],
+                );
+                for token in ["ECH", "H3", "Cloudflare", orange_cloud] {
+                    assert!(copy.contains(token), "{loc} {key} missing {token}: {copy}");
+                }
+                assert!(
+                    copy.contains(condition),
+                    "{loc} {key} not conditional on Cloudflare provider: {copy}"
+                );
+                assert!(!copy.contains("%{"), "{loc} {key} kept placeholder: {copy}");
+            }
+
+            let one_click = crate::core::i18n::render_for_test(
+                &value("one_click_grey_cloud_notice"),
+                &[("0", "1"), ("1", "example.com"), ("2", "/tmp")],
+            );
+            for token in ["ECH", "H3", "Cloudflare", orange_cloud, "ALPN"] {
+                assert!(
+                    one_click.contains(token),
+                    "{loc} one_click_grey_cloud_notice missing {token}: {one_click}"
+                );
+            }
+            for token in direct_tokens {
+                assert!(
+                    one_click.contains(token),
+                    "{loc} one_click_grey_cloud_notice missing {token}: {one_click}"
+                );
+            }
+            assert!(
+                !one_click.contains("%{"),
+                "{loc} one_click_grey_cloud_notice kept placeholder: {one_click}"
             );
         }
     }
