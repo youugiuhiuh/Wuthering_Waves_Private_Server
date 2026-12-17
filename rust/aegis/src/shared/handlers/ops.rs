@@ -6,7 +6,7 @@ use crate::core::system::maintenance::MaintenanceManager;
 use crate::core::system::operations::{Operations, REBOOT_FLAG, try_begin_exclusive_op};
 use crate::core::system::upgrade::UpgradeManager;
 use crate::core::types::IpVersion;
-use crate::core::xray::config::{ConfigManager, XhttpAlpn};
+use crate::core::xray::config::{ConfigManager, XhttpAlpn, XhttpEchMode};
 use crate::core::xray::installer::RealityInstallerInternal;
 use crate::shared::types::{CallbackEvent, HandlerAction, HandlerResult};
 use rust_i18n::t;
@@ -692,7 +692,11 @@ pub async fn run_one_click(
                 let mut tls_created = 0usize;
                 for alpn in tls_alpns_for_plan(plan) {
                     match ConfigManager::batch_create_xhttp_tls_enhanced(
-                        domain, cert_paths, ip_version, *alpn,
+                        domain,
+                        cert_paths,
+                        ip_version,
+                        *alpn,
+                        XhttpEchMode::Grey,
                     )
                     .await
                     {
@@ -1092,6 +1096,22 @@ mod tests {
         assert!(
             !args.contains("XhttpAlpn::"),
             "TLS 调用点不得硬编码 ALPN 变体"
+        );
+    }
+
+    /// 回归：一键部署 TLS 分支固定传灰云 ECH 模式（H3 分支由批量函数忽略 ECH）。
+    #[test]
+    fn one_click_tls_branch_passes_grey_ech_mode() {
+        let (_, after_mode) = one_click_mode_split();
+        let call_at = after_mode
+            .find("batch_create_xhttp_tls_enhanced(")
+            .expect("TLS 分支应调用 batch_create_xhttp_tls_enhanced");
+        let call = &after_mode[call_at..];
+        let args = &call[..call.find(".await").expect("调用应结尾为 .await")];
+
+        assert!(
+            args.contains("XhttpEchMode::Grey"),
+            "一键部署 TLS 分支必须传 XhttpEchMode::Grey"
         );
     }
 
