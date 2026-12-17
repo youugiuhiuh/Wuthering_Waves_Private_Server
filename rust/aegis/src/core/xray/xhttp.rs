@@ -3,10 +3,10 @@ use rand::RngExt;
 
 use rand::rngs::StdRng;
 
-use super::config::{CLOUDFLARE_ECH_CONFIG, ConfigManager, Proto, XhttpAlpn};
+use super::config::{ConfigManager, Proto, XHTTP_ORANGE_ECH_DNS_URL, XhttpAlpn, XhttpEchMode};
 use crate::core::security::acme::AcmeManager;
 use crate::core::security::acme::CertPaths;
-use crate::core::types::{BatchCreationResult, DnsProvider, IpVersion};
+use crate::core::types::{BatchCreationResult, IpVersion};
 
 impl ConfigManager {
     pub async fn batch_create_xhttp_reality_enhanced(
@@ -93,11 +93,12 @@ impl ConfigManager {
             .await
     }
 
-    pub async fn batch_create_xhttp_tls_enhanced(
+    pub(crate) async fn batch_create_xhttp_tls_enhanced(
         domain: &str,
         certs: &CertPaths,
         ip_version: IpVersion,
         alpn: XhttpAlpn,
+        ech_mode: XhttpEchMode,
     ) -> Result<BatchCreationResult> {
         let _ = AcmeManager::validate_domain(domain)?;
 
@@ -115,9 +116,21 @@ impl ConfigManager {
             );
         }
 
-        let ech_config = xhttp_ech_config(alpn, provider);
-
         let probe = port_policy(alpn);
+
+        // 灰云 ECH：整批只生成一次 Xray 自建密钥，节点入站/链接共用。
+        // 橙云 ECH：入站不写 echServerKeys，链接用 DoH URL（让客户端跟随 CF 轮换）。
+        // H3（QUIC）不支持 ECH，忽略 ech_mode。
+        let (ech_server_keys, ech_config) = match (alpn, ech_mode) {
+            (XhttpAlpn::H2, XhttpEchMode::Grey) => {
+                let (config_list, server_keys) = ConfigManager::generate_ech_keys().await?;
+                (Some(server_keys), Some(config_list))
+            }
+            (XhttpAlpn::H2, XhttpEchMode::Orange) => {
+                (None, Some(XHTTP_ORANGE_ECH_DNS_URL.to_string()))
+            }
+            _ => (None, None),
+        };
 
         let (decryption, encryption) = ConfigManager::generate_vless_encryption_keys().await?;
 
@@ -173,7 +186,8 @@ impl ConfigManager {
                 alpn,
                 &decryption,
                 &encryption,
-                ech_config,
+                ech_server_keys.as_deref(),
+                ech_config.as_deref(),
             );
 
             batch_configs.push(config);
@@ -197,17 +211,6 @@ impl ConfigManager {
     }
 }
 
-/// ECH 只对 Cloudflare 的 H2 TLS 链接下发，H3 与其他 provider 不带。
-pub(crate) fn xhttp_ech_config(
-    alpn: XhttpAlpn,
-    provider: Option<DnsProvider>,
-) -> Option<&'static str> {
-    match (alpn, provider) {
-        (XhttpAlpn::H2, Some(DnsProvider::Cloudflare)) => Some(CLOUDFLARE_ECH_CONFIG),
-        _ => None,
-    }
-}
-
 /// Port probe/firewall policy: H3 only uses UDP (QUIC); H2 uses TCP only, so an
 /// H3 UDP listener on 443 does not push the H2 node onto a random port.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -220,6 +223,82 @@ fn port_policy(alpn: XhttpAlpn) -> PortProbe {
     match alpn {
         XhttpAlpn::H2 => PortProbe::Tcp,
         XhttpAlpn::H3 => PortProbe::Udp,
+    }
+}
+
+/// 判断 DoH 返回的 HTTPS(65) 记录里是否存在含 `ech=` 的 answer。
+///
+/// Cloudflare 在橙云域名的 HTTPS 记录里发布 `ech=`；没有该字段时客户端
+/// 配上 `ech=<dns-url>` 会硬失败，因此调用方需先探测再决定是否加 ECH。
+pub(crate) fn https_answers_have_ech(dns_json: &serde_json::Value) -> bool {
+    dns_json
+        .get("Answer")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|answers| {
+            answers.iter().any(|answer| {
+                answer
+                    .get("data")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|data| {
+                        data.split_whitespace()
+                            .any(|kv| kv.to_ascii_lowercase().starts_with("ech="))
+                    })
+            })
+        })
+}
+
+/// 通过 Cloudflare DoH 查询域名 HTTPS 记录是否携带 `ech=`。
+///
+/// 任何网络/非成功状态/解析异常一律按“无 ech”返回 false：宁可不加 ECH，
+/// 也不下发会让客户端无法建连的配置。
+pub(crate) async fn domain_https_record_has_ech(domain: &str) -> bool {
+    crate::bootstrap::install_crypto_provider();
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            log::warn!("构建 DoH 探测客户端失败: {}", e);
+            return false;
+        }
+    };
+    let mut url = match reqwest::Url::parse("https://cloudflare-dns.com/dns-query") {
+        Ok(url) => url,
+        Err(e) => {
+            log::warn!("构建 DoH 探测 URL 失败: {}", e);
+            return false;
+        }
+    };
+    url.query_pairs_mut()
+        .append_pair("name", domain)
+        .append_pair("type", "HTTPS");
+    let response = match client
+        .get(url)
+        .header("accept", "application/dns-json")
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => {
+            log::warn!("DoH 查询 HTTPS 记录失败 ({}): {}", domain, e);
+            return false;
+        }
+    };
+    if !response.status().is_success() {
+        log::warn!(
+            "DoH 查询 HTTPS 记录返回非成功状态 ({}): {}",
+            domain,
+            response.status()
+        );
+        return false;
+    }
+    match response.json::<serde_json::Value>().await {
+        Ok(json) => https_answers_have_ech(&json),
+        Err(e) => {
+            log::warn!("DoH 响应解析 JSON 失败 ({}): {}", domain, e);
+            false
+        }
     }
 }
 
@@ -239,23 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn ech_config_only_for_cloudflare_h2() {
-        assert_eq!(
-            super::xhttp_ech_config(XhttpAlpn::H2, Some(DnsProvider::Cloudflare)),
-            Some(super::CLOUDFLARE_ECH_CONFIG)
-        );
-        assert_eq!(
-            super::xhttp_ech_config(XhttpAlpn::H2, Some(DnsProvider::Route53)),
-            None
-        );
-        assert_eq!(super::xhttp_ech_config(XhttpAlpn::H2, None), None);
-        assert_eq!(
-            super::xhttp_ech_config(XhttpAlpn::H3, Some(DnsProvider::Cloudflare)),
-            None
-        );
-    }
-
-    #[test]
     fn build_tls_node_returns_matching_config_and_link() {
         let certs = CertPaths {
             fullchain: "full.pem".into(),
@@ -271,6 +333,7 @@ mod tests {
             "/xhttp_test",
             TEST_DECRYPTION,
             TEST_ENCRYPTION,
+            None,
             None,
         );
         assert_eq!(config["port"], 2053);
@@ -307,6 +370,7 @@ mod tests {
                 TEST_DECRYPTION,
                 TEST_ENCRYPTION,
                 None,
+                None,
             );
             assert_eq!(config["port"], port, "port mismatch for index {i}");
             assert_eq!(config["settings"]["decryption"], TEST_DECRYPTION);
@@ -334,5 +398,54 @@ mod tests {
         let ports = DnsProvider::Route53.cdn_ports();
         assert_eq!(ports, &[443]);
         assert!(!ports.is_empty());
+    }
+
+    #[test]
+    fn https_answers_have_ech_detects_ech_in_answer_data() {
+        let with_ech = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h3\" ech=AEX+DQBB"},
+            ]
+        });
+        assert!(super::https_answers_have_ech(&with_ech));
+
+        let without_ech = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 1, "data": "public-ip"},
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h2\""},
+            ]
+        });
+        assert!(!super::https_answers_have_ech(&without_ech));
+
+        let uppercase_ech = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h2\" ECH=AEX+DQBB"},
+            ]
+        });
+        assert!(super::https_answers_have_ech(&uppercase_ech));
+
+        // 只认独立 token 的 `ech=`；`xech=` 不算。
+        let xech_only = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                {"name": "example.com.", "type": 65, "data": "1 . alpn=\"h2\" xech=AEX+DQBB"},
+            ]
+        });
+        assert!(!super::https_answers_have_ech(&xech_only));
+
+        let missing_data = serde_json::json!({
+            "Status": 0,
+            "Answer": [{"name": "example.com.", "type": 65}]
+        });
+        assert!(!super::https_answers_have_ech(&missing_data));
+
+        let missing_answer = serde_json::json!({"Status": 2});
+        assert!(!super::https_answers_have_ech(&missing_answer));
+        assert!(!super::https_answers_have_ech(&serde_json::json!({
+            "Answer": []
+        })));
     }
 }

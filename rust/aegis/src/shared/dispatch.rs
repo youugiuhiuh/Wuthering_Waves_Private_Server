@@ -319,7 +319,9 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
     if let MessageAction::DomainReady { source, mode } = &action {
         let source_val = *source;
         match source_val {
-            DomainFlowSource::Standalone | DomainFlowSource::XhttpH3 => {
+            DomainFlowSource::Standalone
+            | DomainFlowSource::XhttpH2Grey
+            | DomainFlowSource::XhttpH3 => {
                 if let XhttpDeployMode::Tls { domain, cert_paths } = mode {
                     let adapter = msg.adapter.clone();
                     let target = msg.target.clone();
@@ -959,6 +961,15 @@ mod tests {
         assert_eq!(
             domain_resume_target(&action_oneclick_h3),
             Some(DomainFlowSource::OneClickH3)
+        );
+
+        let action_h2_grey = MessageAction::DomainReady {
+            source: DomainFlowSource::XhttpH2Grey,
+            mode: tls_mode("example.com"),
+        };
+        assert_eq!(
+            domain_resume_target(&action_h2_grey),
+            Some(DomainFlowSource::XhttpH2Grey)
         );
     }
 
