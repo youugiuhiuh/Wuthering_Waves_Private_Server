@@ -1,7 +1,7 @@
 # XHTTP TLS H2 ECH（灰云 Xray / 橙云 CF）设计文档
 
 日期：2026-12-16
-状态：已批准（决策：批量备份一级三按钮；橙云固定 `https://1.1.1.1/dns-query` 且生成前探测 HTTPS 记录 `ech=`，无则不加并提示；H2 默认 `minVersion` 改 1.3）
+状态：已批准（决策：批量备份一级三按钮；橙云使用 `cloudflare-ech.com+https://dns.alidns.com/dns-query` 且生成前探测 HTTPS 记录 `ech=`，无则不加并提示；H2 默认 `minVersion` 改 1.3）
 
 ## 背景
 
@@ -43,7 +43,7 @@ pub(crate) enum XhttpEchMode { None, Grey, Orange }
 
 常量（config.rs）：
 - `ECH_PUBLIC_NAME = "cloudflare-ech.com"`（传给 `xray tls ech --serverName`）。
-- `ORANGE_ECH_DNS_URL = "https://1.1.1.1/dns-query"`。
+- `ORANGE_ECH_DNS_URL = "cloudflare-ech.com+https://dns.alidns.com/dns-query"`。
 
 `ConfigManager::generate_ech_keys() -> Result<(String, String)>`（config_list, server_keys）：
 - `run_wwps_core_cmd(&["tls","ech","--serverName", ECH_PUBLIC_NAME])`。

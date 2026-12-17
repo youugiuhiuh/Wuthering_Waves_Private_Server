@@ -127,8 +127,10 @@ impl XhttpAlpn {
 
 /// 灰云（Xray 自建）ECH 的 public_name：传给 `xray tls ech --serverName`。
 pub(crate) const XHTTP_ECH_PUBLIC_NAME: &str = "cloudflare-ech.com";
-/// 橙云（Cloudflare 代理）ECH：客户端从该 DoH 端点取 serverName 的 HTTPS 记录 `ech=`。
-pub(crate) const XHTTP_ORANGE_ECH_DNS_URL: &str = "https://1.1.1.1/dns-query";
+/// 橙云（Cloudflare 代理）ECH：客户端经国内可达的 AliDNS DoH 查询
+/// `cloudflare-ech.com` 的 HTTPS 记录 `ech=`，避免客户端直连 1.1.1.1 被阻断。
+pub(crate) const XHTTP_ORANGE_ECH_DNS_URL: &str =
+    "cloudflare-ech.com+https://dns.alidns.com/dns-query";
 
 /// XHTTP TLS H2 的 ECH 来源模式。
 ///
@@ -3128,8 +3130,8 @@ mod tests {
             .expect("H2 链接应带 ech 参数");
         assert_eq!(
             percent_decode_str(encoded).decode_utf8().unwrap(),
-            XHTTP_ORANGE_ECH_DNS_URL,
-            "橙云 DoH URL 应可百分号解码回原值"
+            "cloudflare-ech.com+https://dns.alidns.com/dns-query",
+            "橙云 ECH 应使用 cloudflare-ech.com + AliDNS DoH，且可百分号解码回原值"
         );
     }
 
