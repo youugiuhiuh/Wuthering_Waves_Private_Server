@@ -45,7 +45,6 @@ dependencies = [
  "futures-util",
  "hex",
  "libc",
- "libsqlite3-sys",
  "log",
  "matrix-sdk",
  "mime",
