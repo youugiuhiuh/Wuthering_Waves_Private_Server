@@ -110,10 +110,14 @@ jobs:
       # ---------------- Rust 环境与缓存 ----------------
       # 本工作流只用 Cranelift 后端，所以只需要 nightly（cranelift 不进 stable）。
       # 组件用 action 一起装，避免与 toolchain 版本错配。
+      # 临时固定 nightly-2026-12-17：nightly-2026-12-18（rustc 1.102.0-nightly 781473635）
+      # 引入 RPITIT Send 回归（rust-lang/rust#167796），编译 matrix-sdk 0.21 失败。
+      # 上游修复后改回最新 nightly（@nightly）即可。
       - name: Setup Rust nightly (Cranelift codegen backend)
         if: matrix.project.language == 'rust'
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-17
           targets: x86_64-unknown-linux-gnu
           components: rustc-codegen-cranelift
 
@@ -241,10 +245,10 @@ jobs:
               export RUSTFLAGS='-Zcodegen-backend=cranelift -C link-arg=-fuse-ld=mold --cfg aes_backend="soft"'
 
               # 发布 profile 编译门禁。cranelift 不支持 LTO，必须关掉（见上）。
-              CARGO_PROFILE_RELEASE_LTO=false cargo +nightly build --release
+              CARGO_PROFILE_RELEASE_LTO=false cargo build --release
 
               # 测试：fast-test profile（debug=0，无需额外压 debuginfo）。失败即失败，没有回退。
-              cargo +nightly nextest run --cargo-profile fast-test
+              cargo nextest run --cargo-profile fast-test
               ;;
             *)
               echo "🔍 检查 GitHub Actions YAML 语法..."
