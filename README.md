@@ -1,6 +1,6 @@
 # WWPS Control Stack
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20amd64%20%7C%20arm64-blue)](#quick-start)
 [![Status](https://img.shields.io/badge/Status-Experimental-orange)](#disclaimer)
 
