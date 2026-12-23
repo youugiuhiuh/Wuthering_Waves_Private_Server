@@ -856,7 +856,6 @@ impl ConfigManager {
                 "xver": 0,
                 "serverNames": [sni],
                 "privateKey": priv_key,
-                "minClientVer": "1.0.0",
                 "shortIds": ["", short_id],
                 "limitFallbackUpload": {
                     "afterBytes": up_limit.0,
@@ -1598,12 +1597,14 @@ impl ConfigManager {
         modified
     }
 
-    /// 给所有 REALITY 入站补齐 fallback 限速（幂等）。
+    /// 给所有 REALITY 入站补齐 fallback 限速（幂等），并迁掉旧版写死的
+    /// `minClientVer: "1.0.0"`（留空即跟随上游默认）。
     ///
     /// 语义：
     /// - 缺失 → 写入一组区间内的随机值；
     /// - 正好等于旧版本写死的值 → 迁移成随机值（否则存量节点永远停在旧常量）；
-    /// - 其余（运维手工设置，含 `bytesPerSec: 0` 显式关闭）→ 不碰。
+    /// - 其余（运维手工设置，含 `bytesPerSec: 0` 显式关闭）→ 不碰；
+    /// - 旧 `minClientVer: "1.0.0"` → 删除；其余手工值 → 保留。
     ///
     /// 返回被改动的入站数量（0 = 无改动）。畸形输入一律返回 0 且不 panic。
     pub fn patch_reality_fallback_limits(config: &mut Value) -> usize {
@@ -1621,8 +1622,13 @@ impl ConfigManager {
                 continue;
             };
 
-            let (up, down) = random_fallback_limits();
             let mut changed = false;
+            // 旧版写死的 "1.0.0" 迁回官方默认（留空 = 无下限）；手工值不碰。
+            if rs.get("minClientVer").and_then(Value::as_str) == Some("1.0.0") {
+                rs.remove("minClientVer");
+                changed = true;
+            }
+            let (up, down) = random_fallback_limits();
             for (key, (after, rate, burst), legacy) in [
                 ("limitFallbackUpload", up, LEGACY_FALLBACK_UPLOAD),
                 ("limitFallbackDownload", down, LEGACY_FALLBACK_DOWNLOAD),
@@ -2374,9 +2380,11 @@ mod tests {
             "example.com"
         );
 
-        assert_eq!(
-            vless["streamSettings"]["realitySettings"]["minClientVer"],
-            "1.0.0"
+        assert!(
+            vless["streamSettings"]["realitySettings"]
+                .get("minClientVer")
+                .is_none(),
+            "REALITY 入站不应写死 minClientVer，留空即跟随上游默认"
         );
     }
 
@@ -3556,6 +3564,38 @@ mod tests {
         assert_eq!(up.2, UP_BURST);
         assert!((UP_RATE.0..=UP_RATE.1).contains(&up.1));
         assert_eq!(rs["limitFallbackDownload"]["bytesPerSec"], 7);
+    }
+
+    #[test]
+    fn reality_fallback_patch_strips_legacy_min_client_ver() {
+        let mut config = json!({
+            "inbounds": [{
+                "streamSettings": {"security": "reality", "realitySettings": {
+                    "target": "example.com:443",
+                    "minClientVer": "1.0.0"
+                }}
+            }]
+        });
+        assert_eq!(ConfigManager::patch_reality_fallback_limits(&mut config), 1);
+        let rs = &config["inbounds"][0]["streamSettings"]["realitySettings"];
+        assert!(rs.get("minClientVer").is_none(), "旧默认值必须被迁掉");
+        assert_eq!(rs["target"], "example.com:443");
+        assert_eq!(
+            ConfigManager::patch_reality_fallback_limits(&mut config),
+            0,
+            "迁移后必须幂等"
+        );
+    }
+
+    #[test]
+    fn reality_fallback_patch_preserves_manual_min_client_ver() {
+        let mut config = json!({"inbounds": [reality_inbound("reality")]});
+        config["inbounds"][0]["streamSettings"]["realitySettings"]["minClientVer"] = json!("1.8.2");
+        assert!(ConfigManager::patch_reality_fallback_limits(&mut config) > 0);
+        assert_eq!(
+            config["inbounds"][0]["streamSettings"]["realitySettings"]["minClientVer"],
+            "1.8.2"
+        );
     }
 
     #[test]
