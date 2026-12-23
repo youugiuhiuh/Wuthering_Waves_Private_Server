@@ -14,7 +14,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 anyhow = "1.0.105"
 boring = { version = "5.7.2", features = ["pq-experimental"] }
 hickory-resolver = "0.26.4"
-maxminddb = "0.34.0"
+maxminddb = "0.34.1"
 serde = { version = "1.0.230", features = ["derive"] }
 prost = "0.14.6"
 tokio-socks = "0.5.3"
