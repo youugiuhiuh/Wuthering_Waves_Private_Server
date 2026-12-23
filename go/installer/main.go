@@ -261,6 +261,32 @@ func runCmdOutputBytes(name string, args ...string) ([]byte, error) {
 	return bytes.TrimSpace(out), nil
 }
 
+// securityUpgradePackages 只保留來自 security suite 的可升級套件。
+// 每行格式: pkg/suite[,suite...] version arch [upgradable from: ...]
+func securityUpgradePackages(output string) []string {
+	seen := make(map[string]bool)
+	var pkgs []string
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		name, suites, ok := strings.Cut(fields[0], "/")
+		if !ok || name == "" {
+			continue
+		}
+		if strings.Contains(suites, "security") && !seen[name] {
+			seen[name] = true
+			pkgs = append(pkgs, name)
+		}
+	}
+	return pkgs
+}
+
+func securityUpgradeInstallArgs(pkgs []string) []string {
+	return append([]string{"install", "-y"}, pkgs...)
+}
+
 func extractBase32Secret(output []byte) ([]byte, error) {
 	// 兼容旧版本 tgbot 可能输出多行日志；仅提取最后一行合法 Base32 密钥。
 	// TOTP secret 通常至少 16 位，由 A-Z2-7 组成。

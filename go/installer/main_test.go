@@ -1499,3 +1499,31 @@ func TestShouldReconfigure(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityUpgradePackages(t *testing.T) {
+	output := `Listing...
+curl/jammy-updates,jammy-security 7.81.0-1ubuntu1.20 amd64 [upgradable from: 7.81.0-1ubuntu1.15]
+openssl/jammy-security 3.0.2-0ubuntu1.19 amd64 [upgradable from: 3.0.2-0ubuntu1.15]
+vim/jammy-updates 2:8.2.3995-1ubuntu2.20 amd64 [upgradable from: 2:8.2.3995-1ubuntu2.8]
+openssl/jammy-security 3.0.2-0ubuntu1.19 amd64 [upgradable from: 3.0.2-0ubuntu1.15]
+`
+	got := securityUpgradePackages(output)
+	want := []string{"curl", "openssl"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("securityUpgradePackages() = %v, want %v", got, want)
+	}
+	if got := securityUpgradePackages("Listing...\n"); len(got) != 0 {
+		t.Fatalf("empty output => %v, want none", got)
+	}
+	if got := securityUpgradePackages(""); len(got) != 0 {
+		t.Fatalf("blank output => %v, want none", got)
+	}
+}
+
+func TestSecurityUpgradeInstallArgs(t *testing.T) {
+	got := securityUpgradeInstallArgs([]string{"curl", "openssl"})
+	want := []string{"install", "-y", "curl", "openssl"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("securityUpgradeInstallArgs() = %v, want %v", got, want)
+	}
+}
