@@ -1529,6 +1529,7 @@ func TestSecurityUpgradeInstallArgs(t *testing.T) {
 }
 
 func TestUpgradeSecurityPackagesWith(t *testing.T) {
+	apt := func(string) (string, error) { return "/usr/bin/apt-get", nil }
 	var calls [][]string
 	run := func(name string, args ...string) error {
 		calls = append(calls, append([]string{name}, args...))
@@ -1537,7 +1538,7 @@ func TestUpgradeSecurityPackagesWith(t *testing.T) {
 	list := func() ([]byte, error) {
 		return []byte("Listing...\ncurl/jammy-updates,jammy-security 7.81 amd64 [upgradable from: 7.80]\nvim/jammy-updates 1.0 amd64 [upgradable from: 0.9]\n"), nil
 	}
-	if err := upgradeSecurityPackagesWith(exec.LookPath, run, list); err != nil {
+	if err := upgradeSecurityPackagesWith(apt, run, list); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := [][]string{
@@ -1573,6 +1574,46 @@ func TestUpgradeSecurityPackagesWithPropagatesFailure(t *testing.T) {
 	}
 }
 
+func TestUpgradeSecurityPackagesWithPropagatesListFailure(t *testing.T) {
+	apt := func(string) (string, error) { return "/usr/bin/apt-get", nil }
+	run := func(string, ...string) error { return nil }
+	boom := errors.New("apt list failed")
+	list := func() ([]byte, error) { return nil, boom }
+	if err := upgradeSecurityPackagesWith(apt, run, list); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+}
+
+func TestUpgradeSecurityPackagesWithPropagatesInstallFailure(t *testing.T) {
+	apt := func(string) (string, error) { return "/usr/bin/apt-get", nil }
+	boom := errors.New("apt install failed")
+	calls := 0
+	run := func(string, ...string) error {
+		calls++
+		if calls == 2 {
+			return boom
+		}
+		return nil
+	}
+	list := func() ([]byte, error) {
+		return []byte("Listing...\ncurl/jammy-security 7.81 amd64 [upgradable from: 7.80]\n"), nil
+	}
+	if err := upgradeSecurityPackagesWith(apt, run, list); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if calls != 2 {
+		t.Fatalf("apt calls = %d, want 2", calls)
+	}
+}
+
+func TestRunCmdStreamingForcesNonInteractiveEnv(t *testing.T) {
+	t.Setenv("DEBIAN_FRONTEND", "dialog")
+	t.Setenv("NEEDRESTART_MODE", "a")
+	if err := runCmdStreaming("sh", "-c", `test "$DEBIAN_FRONTEND" = noninteractive && test "$NEEDRESTART_MODE" = l`); err != nil {
+		t.Fatalf("runCmdStreaming env = %v", err)
+	}
+}
+
 func TestShouldRunInitialSecurityUpgrade(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config.enc")
 	if !shouldRunInitialSecurityUpgrade(missing) {
@@ -1588,12 +1629,22 @@ func TestShouldRunInitialSecurityUpgrade(t *testing.T) {
 
 func TestRebootIfNeededSkipsWhenFlagAbsent(t *testing.T) {
 	called := false
-	rebootIfNeeded(filepath.Join(t.TempDir(), "reboot-required"),
+	rebootIfNeeded(filepath.Join(t.TempDir(), "reboot-required"), true,
 		func(time.Duration) { t.Fatal("must not sleep without flag") },
 		func() error { called = true; return nil })
 	if called {
 		t.Fatal("must not reboot without flag")
 	}
+}
+
+func TestRebootIfNeededSkipsWithoutInitialSecurityUpgrade(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "reboot-required")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rebootIfNeeded(flag, false,
+		func(time.Duration) { t.Fatal("must not sleep when security upgrade did not run") },
+		func() error { t.Fatal("must not reboot when security upgrade did not run"); return nil })
 }
 
 func TestRebootIfNeededRebootsWhenFlagPresent(t *testing.T) {
@@ -1603,7 +1654,7 @@ func TestRebootIfNeededRebootsWhenFlagPresent(t *testing.T) {
 	}
 	var slept time.Duration
 	reboots := 0
-	rebootIfNeeded(flag,
+	rebootIfNeeded(flag, true,
 		func(d time.Duration) { slept = d },
 		func() error { reboots++; return nil })
 	if slept != rebootNoticeDelay {
@@ -1619,5 +1670,5 @@ func TestRebootIfNeededSurvivesRebootError(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rebootIfNeeded(flag, func(time.Duration) {}, func() error { return errors.New("boom") })
+	rebootIfNeeded(flag, true, func(time.Duration) {}, func() error { return errors.New("boom") })
 }

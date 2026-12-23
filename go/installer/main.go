@@ -263,6 +263,7 @@ func runCmdOutputBytes(name string, args ...string) ([]byte, error) {
 
 func runCmdStreaming(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
@@ -1514,6 +1515,7 @@ func installAegis() {
 		configExists = true
 	}
 
+	ranInitialSecurityUpgrade := shouldRunInitialSecurityUpgrade(configPath)
 	destPath := downloadAndDeployAegis()
 	if destPath == "" {
 		return
@@ -1560,7 +1562,7 @@ func installAegis() {
 	printGreen(i18n.T("install.success"))
 	printSimplexOnboarding(platform)
 	printSkyBlue(i18n.T("install.manage_hint"))
-	rebootIfRequired()
+	rebootIfRequired(ranInitialSecurityUpgrade)
 }
 
 // ======================== 无交互安装 (JSON / Key=Value) ========
@@ -1597,7 +1599,7 @@ func runAegisSetup(destPath string, payload []byte) {
 	}
 }
 
-func finishDeploy(platform string, simplexPort string) {
+func finishDeploy(platform string, simplexPort string, ranInitialSecurityUpgrade bool) {
 	writeSystemdService(platform)
 	deploySimplexService(platform, simplexPort)
 	_ = runCmdSilent("systemctl", "daemon-reload")
@@ -1609,14 +1611,17 @@ func finishDeploy(platform string, simplexPort string) {
 	printGreen(i18n.T("install.success"))
 	printSimplexOnboarding(platform)
 	printSkyBlue(i18n.T("install.manage_hint"))
-	rebootIfRequired()
+	rebootIfRequired(ranInitialSecurityUpgrade)
 }
 
 const rebootRequiredFlagPath = "/var/run/reboot-required"
 
 const rebootNoticeDelay = 10 * time.Second
 
-func rebootIfNeeded(flagPath string, sleep func(time.Duration), reboot func() error) {
+func rebootIfNeeded(flagPath string, ranInitialSecurityUpgrade bool, sleep func(time.Duration), reboot func() error) {
+	if !ranInitialSecurityUpgrade {
+		return
+	}
 	if _, err := os.Stat(flagPath); err != nil {
 		return
 	}
@@ -1627,8 +1632,8 @@ func rebootIfNeeded(flagPath string, sleep func(time.Duration), reboot func() er
 	}
 }
 
-func rebootIfRequired() {
-	rebootIfNeeded(rebootRequiredFlagPath, time.Sleep, func() error {
+func rebootIfRequired(ranInitialSecurityUpgrade bool) {
+	rebootIfNeeded(rebootRequiredFlagPath, ranInitialSecurityUpgrade, time.Sleep, func() error {
 		return runCmdSilent("systemctl", "reboot")
 	})
 }
@@ -1658,6 +1663,7 @@ func installFromStdin() {
 		}
 	}
 
+	ranInitialSecurityUpgrade := shouldRunInitialSecurityUpgrade(filepath.Join(installDir, "config.enc"))
 	destPath := downloadAndDeployAegis()
 	if destPath == "" {
 		os.Exit(1)
@@ -1692,7 +1698,7 @@ func installFromStdin() {
 	}
 
 	runAegisSetup(destPath, payload)
-	finishDeploy(platform, simplexPort)
+	finishDeploy(platform, simplexPort, ranInitialSecurityUpgrade)
 }
 
 type setupConfig struct {
@@ -1784,6 +1790,7 @@ func installFromKeyVal() {
 		os.Exit(1)
 	}
 
+	ranInitialSecurityUpgrade := shouldRunInitialSecurityUpgrade(filepath.Join(installDir, "config.enc"))
 	destPath := downloadAndDeployAegis()
 	if destPath == "" {
 		os.Exit(1)
@@ -1812,7 +1819,7 @@ func installFromKeyVal() {
 	)
 
 	runAegisSetup(destPath, payload)
-	finishDeploy(platform, cfg.SimplexPort)
+	finishDeploy(platform, cfg.SimplexPort, ranInitialSecurityUpgrade)
 }
 
 func platformSetupForChoice(choice string) (tg, matrix, simplex bool, err error) {
