@@ -37,6 +37,8 @@ github.com/oschwald/maxminddb-golang/v2 v2.9.1 h1:7o5EFBYe8S7+3ppDmYNaoEn1x/GZ4P
 github.com/oschwald/maxminddb-golang/v2 v2.9.1/go.mod h1:2hxnjBWl4k944SMuyOImUAWfOnrFGXDK99Bz8o5BDpo=
 github.com/oschwald/maxminddb-golang/v2 v2.10.0 h1:Z7Cq8Dl9iiyQ9sBxzztBJhOqzq6lQMvomp4T5qYLP2s=
 github.com/oschwald/maxminddb-golang/v2 v2.10.0/go.mod h1:balJ80y0pK5I+gxCB0nuuLm0j3/HQFkS/Q6lqX0R76g=
+github.com/oschwald/maxminddb-golang/v2 v2.10.1 h1:IOrXOceQ5fUWbqqCWz1gV7D/MYLL07njiqOQxwUyBtU=
+github.com/oschwald/maxminddb-golang/v2 v2.10.1/go.mod h1:Pa8lHweGM332JQzr4K6OXe9oYKtW0/3SofTjN5EPi/I=
 github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEvV+S9iJ2IdQo=
 github.com/refraction-networking/utls v1.8.2/go.mod h1:jkSOEkLqn+S/jtpEHPOsVv/4V4EVnelwbMQl4vCWXAM=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
