@@ -185,5 +185,10 @@
   "firsttime.simplex_admin_help_step1": "  首次安装时 bot 还没启动，拿不到 contactId —— 直接回车留空即可。",
   "firsttime.simplex_admin_help_step2": "  安装完成后安装器会打印 bot 地址；连上并发送一条消息后，用 aegis --set-simplex-admin 补填。",
   "firsttime.simplex_admin_help_format": "  格式：42（整数 contactId）",
-  "firsttime.simplex_admin_prompt": "请输入 SimpleX 管理员 contactId（留空即可，稍后补填）："
+  "firsttime.simplex_admin_prompt": "请输入 SimpleX 管理员 contactId（留空即可，稍后补填）：",
+  "security.skip_no_apt": "提示: 未找到 apt-get，跳过系统安全更新",
+  "security.running": "正在安装系统安全更新…",
+  "security.none": "✓ 当前没有可用的安全更新",
+  "security.done": "✓ 已安装 %d 个安全更新套件",
+  "security.failed": "安装系统安全更新失败: %s"
 }

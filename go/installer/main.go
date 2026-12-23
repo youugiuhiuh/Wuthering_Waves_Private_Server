@@ -261,6 +261,57 @@ func runCmdOutputBytes(name string, args ...string) ([]byte, error) {
 	return bytes.TrimSpace(out), nil
 }
 
+func runCmdStreaming(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func aptListUpgradable() ([]byte, error) {
+	cmd := exec.Command("apt", "list", "--upgradable")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd.Output()
+}
+
+func shouldRunInitialSecurityUpgrade(configPath string) bool {
+	_, err := os.Stat(configPath)
+	return os.IsNotExist(err)
+}
+
+func upgradeSecurityPackages() error {
+	return upgradeSecurityPackagesWith(exec.LookPath, runCmdStreaming, aptListUpgradable)
+}
+
+func upgradeSecurityPackagesWith(
+	lookPath func(string) (string, error),
+	run func(name string, args ...string) error,
+	listOutput func() ([]byte, error),
+) error {
+	if _, err := lookPath("apt-get"); err != nil {
+		printYellow(i18n.T("security.skip_no_apt"))
+		return nil
+	}
+	printSkyBlue(i18n.T("security.running"))
+	if err := run("apt-get", "update"); err != nil {
+		return err
+	}
+	out, err := listOutput()
+	if err != nil {
+		return err
+	}
+	pkgs := securityUpgradePackages(string(out))
+	if len(pkgs) == 0 {
+		printGreen(i18n.T("security.none"))
+		return nil
+	}
+	if err := run("apt-get", securityUpgradeInstallArgs(pkgs)...); err != nil {
+		return err
+	}
+	printGreen(i18n.T("security.done", len(pkgs)))
+	return nil
+}
+
 // securityUpgradePackages 只保留來自 security suite 的可升級套件。
 // 每行格式: pkg/suite[,suite...] version arch [upgradable from: ...]
 func securityUpgradePackages(output string) []string {
@@ -1273,6 +1324,12 @@ func deploySimplexService(platform, port string) {
 // ======================== 安装 ==============================
 
 func downloadAndDeployAegis() string {
+	if shouldRunInitialSecurityUpgrade(filepath.Join(installDir, "config.enc")) {
+		if err := upgradeSecurityPackages(); err != nil {
+			printRed(i18n.T("security.failed", err.Error()))
+			return ""
+		}
+	}
 	installDependencies()
 
 	release, err := getLatestReleaseInfo()

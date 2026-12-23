@@ -1527,3 +1527,61 @@ func TestSecurityUpgradeInstallArgs(t *testing.T) {
 		t.Fatalf("securityUpgradeInstallArgs() = %v, want %v", got, want)
 	}
 }
+
+func TestUpgradeSecurityPackagesWith(t *testing.T) {
+	var calls [][]string
+	run := func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return nil
+	}
+	list := func() ([]byte, error) {
+		return []byte("Listing...\ncurl/jammy-updates,jammy-security 7.81 amd64 [upgradable from: 7.80]\nvim/jammy-updates 1.0 amd64 [upgradable from: 0.9]\n"), nil
+	}
+	if err := upgradeSecurityPackagesWith(exec.LookPath, run, list); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := [][]string{
+		{"apt-get", "update"},
+		{"apt-get", "install", "-y", "curl"},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	for i := range want {
+		if !slices.Equal(calls[i], want[i]) {
+			t.Fatalf("calls[%d] = %v, want %v", i, calls[i], want[i])
+		}
+	}
+}
+
+func TestUpgradeSecurityPackagesWithNoAptSkips(t *testing.T) {
+	noApt := func(string) (string, error) { return "", errors.New("not found") }
+	run := func(string, ...string) error { t.Fatal("apt must not run without apt-get"); return nil }
+	list := func() ([]byte, error) { t.Fatal("apt list must not run without apt-get"); return nil, nil }
+	if err := upgradeSecurityPackagesWith(noApt, run, list); err != nil {
+		t.Fatalf("missing apt-get must not fail install: %v", err)
+	}
+}
+
+func TestUpgradeSecurityPackagesWithPropagatesFailure(t *testing.T) {
+	apt := func(string) (string, error) { return "/usr/bin/apt-get", nil }
+	boom := errors.New("apt failed")
+	run := func(name string, args ...string) error { return boom }
+	list := func() ([]byte, error) { return []byte("Listing...\n"), nil }
+	if err := upgradeSecurityPackagesWith(apt, run, list); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+}
+
+func TestShouldRunInitialSecurityUpgrade(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "config.enc")
+	if !shouldRunInitialSecurityUpgrade(missing) {
+		t.Fatal("missing config.enc must trigger initial upgrade")
+	}
+	if err := os.WriteFile(missing, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if shouldRunInitialSecurityUpgrade(missing) {
+		t.Fatal("existing config.enc must not trigger initial upgrade")
+	}
+}

@@ -169,5 +169,10 @@
   "firsttime.simplex_admin_help_step1": "  On first install the bot is not running yet, so no contactId exists — just press Enter to leave it empty.",
   "firsttime.simplex_admin_help_step2": "  After install the installer prints the bot address; connect, send one message, then fill it in with aegis --set-simplex-admin.",
   "firsttime.simplex_admin_help_format": "  Format: 42 (integer contactId)",
-  "firsttime.simplex_admin_prompt": "SimpleX admin contactId (leave empty, fill in later): "
+  "firsttime.simplex_admin_prompt": "SimpleX admin contactId (leave empty, fill in later): ",
+  "security.skip_no_apt": "Warning: apt-get not found; skipping system security updates",
+  "security.running": "Installing system security updates...",
+  "security.none": "✓ No security updates available",
+  "security.done": "✓ Installed %d security update packages",
+  "security.failed": "Failed to install system security updates: %s"
 }
