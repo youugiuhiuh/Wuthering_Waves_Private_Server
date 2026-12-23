@@ -1534,11 +1534,13 @@ impl ConfigManager {
         Ok(ports)
     }
 
-    /// 检查并按需修补 direct outbound 的 domainStrategy 设置：
-    /// 把已弃用的 `settings.domainStrategy` 迁移到 `streamSettings.sockopt.domainStrategy`；
-    /// 当主机无 IPv6 出口路由时，确保其为 "UseIPv4"；
+    /// 检查并按需修补 base config 的 outbound：
+    /// - `direct`：把已弃用的 `settings.domainStrategy` 迁移到
+    ///   `streamSettings.sockopt.domainStrategy`；无 IPv6 出口路由时确保为 "UseIPv4"；
+    /// - `blocked`：把已弃用的 `blackhole` 迁移为 `freedom` + 封锁 `firewall` 规则。
+    ///
     /// 返回值指示是否对 config 产生了实质性修改。
-    pub fn patch_direct_outbound_ipv6(config: &mut Value, has_ipv6: bool) -> bool {
+    pub fn patch_base_outbounds(config: &mut Value, has_ipv6: bool) -> bool {
         fn ensure_object<'a>(
             obj: &'a mut serde_json::Map<String, Value>,
             key: &str,
@@ -1552,15 +1554,18 @@ impl ConfigManager {
         }
 
         let mut modified = false;
-        if let Some(outbounds) = config.get_mut("outbounds").and_then(|v| v.as_array_mut()) {
-            for ob in outbounds {
-                if ob.get("tag").and_then(|v| v.as_str()) != Some("direct") {
-                    continue;
-                }
-                let Some(obj) = ob.as_object_mut() else {
-                    continue;
-                };
+        let Some(outbounds) = config.get_mut("outbounds").and_then(|v| v.as_array_mut()) else {
+            return false;
+        };
+        for ob in outbounds {
+            let Some(obj) = ob.as_object_mut() else {
+                continue;
+            };
+            let is_direct = obj.get("tag").and_then(Value::as_str) == Some("direct");
+            let is_legacy_blackhole =
+                obj.get("protocol").and_then(Value::as_str) == Some("blackhole");
 
+            if is_direct {
                 let mut strategy = obj
                     .get_mut("settings")
                     .and_then(Value::as_object_mut)
@@ -1581,6 +1586,13 @@ impl ConfigManager {
                     sockopt.insert("domainStrategy".to_string(), strategy);
                     modified = true;
                 }
+            } else if is_legacy_blackhole {
+                obj.insert("protocol".to_string(), serde_json::json!("freedom"));
+                obj.insert(
+                    "settings".to_string(),
+                    serde_json::json!({"firewall": [{"action": "block"}]}),
+                );
+                modified = true;
             }
         }
         modified
@@ -1886,7 +1898,7 @@ impl ConfigManager {
         if exists {
             if let Ok(content) = tokio::fs::read_to_string(&base_path).await
                 && let Ok(mut config) = serde_json::from_str::<serde_json::Value>(&content)
-                && Self::patch_direct_outbound_ipv6(&mut config, has_ipv6)
+                && Self::patch_base_outbounds(&mut config, has_ipv6)
                 && let Ok(new_content) = serde_json::to_string_pretty(&config)
                 && tokio::fs::write(&base_path, new_content).await.is_ok()
             {
@@ -1931,7 +1943,11 @@ impl ConfigManager {
             },
             "outbounds": [
                 direct_outbound,
-                {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+                {
+                    "protocol": "freedom",
+                    "settings": {"firewall": [{"action": "block"}]},
+                    "tag": "blocked"
+                }
             ]
         });
 
@@ -3235,7 +3251,7 @@ mod tests {
             },
             "outbounds": [
                 {"protocol": "freedom", "settings": {}, "tag": "direct"},
-                {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+                {"protocol": "freedom", "settings": {"firewall": [{"action": "block"}]}, "tag": "blocked"}
             ]
         });
 
@@ -3259,15 +3275,15 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_direct_outbound_adds_use_ipv4_when_no_ipv6() {
+    fn test_patch_base_outbounds_adds_use_ipv4_when_no_ipv6() {
         let mut config = serde_json::json!({
             "outbounds": [
                 {"protocol": "freedom", "settings": {}, "tag": "direct"},
-                {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+                {"protocol": "freedom", "settings": {"firewall": [{"action": "block"}]}, "tag": "blocked"}
             ]
         });
 
-        let modified = ConfigManager::patch_direct_outbound_ipv6(&mut config, false);
+        let modified = ConfigManager::patch_base_outbounds(&mut config, false);
         assert!(modified);
         assert_eq!(
             config["outbounds"][0]["streamSettings"]["sockopt"]["domainStrategy"],
@@ -3281,15 +3297,15 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_direct_outbound_migrates_legacy_domainstrategy() {
+    fn test_patch_base_outbounds_migrates_legacy_domainstrategy() {
         let mut config = serde_json::json!({
             "outbounds": [
                 {"protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}, "tag": "direct"},
-                {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+                {"protocol": "freedom", "settings": {"firewall": [{"action": "block"}]}, "tag": "blocked"}
             ]
         });
 
-        let modified = ConfigManager::patch_direct_outbound_ipv6(&mut config, true);
+        let modified = ConfigManager::patch_base_outbounds(&mut config, true);
         assert!(modified);
         assert_eq!(
             config["outbounds"][0]["streamSettings"]["sockopt"]["domainStrategy"],
@@ -3303,7 +3319,7 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_direct_outbound_idempotent_when_already_use_ipv4() {
+    fn test_patch_base_outbounds_idempotent_when_already_use_ipv4() {
         let mut config = serde_json::json!({
             "outbounds": [
                 {
@@ -3312,11 +3328,11 @@ mod tests {
                     "streamSettings": {"sockopt": {"domainStrategy": "UseIPv4"}},
                     "tag": "direct"
                 },
-                {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+                {"protocol": "freedom", "settings": {"firewall": [{"action": "block"}]}, "tag": "blocked"}
             ]
         });
 
-        let modified = ConfigManager::patch_direct_outbound_ipv6(&mut config, false);
+        let modified = ConfigManager::patch_base_outbounds(&mut config, false);
         assert!(!modified);
         assert_eq!(
             config["outbounds"][0]["streamSettings"]["sockopt"]["domainStrategy"],
@@ -3325,7 +3341,7 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_direct_outbound_leaves_alone_when_has_ipv6() {
+    fn test_patch_base_outbounds_migrates_blackhole_to_firewall() {
         let mut config = serde_json::json!({
             "outbounds": [
                 {"protocol": "freedom", "settings": {}, "tag": "direct"},
@@ -3333,7 +3349,28 @@ mod tests {
             ]
         });
 
-        let modified = ConfigManager::patch_direct_outbound_ipv6(&mut config, true);
+        let modified = ConfigManager::patch_base_outbounds(&mut config, true);
+        assert!(modified);
+        assert_eq!(config["outbounds"][1]["protocol"], "freedom");
+        assert_eq!(
+            config["outbounds"][1]["settings"]["firewall"],
+            serde_json::json!([{"action": "block"}])
+        );
+        assert_eq!(config["outbounds"][1]["tag"], "blocked");
+
+        assert!(!ConfigManager::patch_base_outbounds(&mut config, true));
+    }
+
+    #[test]
+    fn test_patch_base_outbounds_leaves_alone_when_has_ipv6() {
+        let mut config = serde_json::json!({
+            "outbounds": [
+                {"protocol": "freedom", "settings": {}, "tag": "direct"},
+                {"protocol": "freedom", "settings": {"firewall": [{"action": "block"}]}, "tag": "blocked"}
+            ]
+        });
+
+        let modified = ConfigManager::patch_base_outbounds(&mut config, true);
         assert!(!modified);
         assert!(
             config["outbounds"][0]["settings"]
