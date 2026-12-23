@@ -1585,3 +1585,39 @@ func TestShouldRunInitialSecurityUpgrade(t *testing.T) {
 		t.Fatal("existing config.enc must not trigger initial upgrade")
 	}
 }
+
+func TestRebootIfNeededSkipsWhenFlagAbsent(t *testing.T) {
+	called := false
+	rebootIfNeeded(filepath.Join(t.TempDir(), "reboot-required"),
+		func(time.Duration) { t.Fatal("must not sleep without flag") },
+		func() error { called = true; return nil })
+	if called {
+		t.Fatal("must not reboot without flag")
+	}
+}
+
+func TestRebootIfNeededRebootsWhenFlagPresent(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "reboot-required")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var slept time.Duration
+	reboots := 0
+	rebootIfNeeded(flag,
+		func(d time.Duration) { slept = d },
+		func() error { reboots++; return nil })
+	if slept != rebootNoticeDelay {
+		t.Fatalf("slept = %v, want %v", slept, rebootNoticeDelay)
+	}
+	if reboots != 1 {
+		t.Fatalf("reboots = %d, want 1", reboots)
+	}
+}
+
+func TestRebootIfNeededSurvivesRebootError(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "reboot-required")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rebootIfNeeded(flag, func(time.Duration) {}, func() error { return errors.New("boom") })
+}

@@ -190,5 +190,7 @@
   "security.running": "正在安装系统安全更新…",
   "security.none": "✓ 当前没有可用的安全更新",
   "security.done": "✓ 已安装 %d 个安全更新套件",
-  "security.failed": "安装系统安全更新失败: %s"
+  "security.failed": "安装系统安全更新失败: %s",
+  "reboot.required": "系统安全更新需要重启才能完成，10 秒后自动重启；请先保存上方 TOTP 密钥。",
+  "reboot.failed": "提示: 自动重启失败，请手动重启: %s"
 }

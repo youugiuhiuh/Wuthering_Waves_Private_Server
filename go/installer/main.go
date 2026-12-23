@@ -1560,6 +1560,7 @@ func installAegis() {
 	printGreen(i18n.T("install.success"))
 	printSimplexOnboarding(platform)
 	printSkyBlue(i18n.T("install.manage_hint"))
+	rebootIfRequired()
 }
 
 // ======================== 无交互安装 (JSON / Key=Value) ========
@@ -1608,6 +1609,28 @@ func finishDeploy(platform string, simplexPort string) {
 	printGreen(i18n.T("install.success"))
 	printSimplexOnboarding(platform)
 	printSkyBlue(i18n.T("install.manage_hint"))
+	rebootIfRequired()
+}
+
+const rebootRequiredFlagPath = "/var/run/reboot-required"
+
+const rebootNoticeDelay = 10 * time.Second
+
+func rebootIfNeeded(flagPath string, sleep func(time.Duration), reboot func() error) {
+	if _, err := os.Stat(flagPath); err != nil {
+		return
+	}
+	printYellow(i18n.T("reboot.required"))
+	sleep(rebootNoticeDelay)
+	if err := reboot(); err != nil {
+		printYellow(i18n.T("reboot.failed", err.Error()))
+	}
+}
+
+func rebootIfRequired() {
+	rebootIfNeeded(rebootRequiredFlagPath, time.Sleep, func() error {
+		return runCmdSilent("systemctl", "reboot")
+	})
 }
 
 func installFromStdin() {

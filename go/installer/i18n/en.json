@@ -174,5 +174,7 @@
   "security.running": "Installing system security updates...",
   "security.none": "✓ No security updates available",
   "security.done": "✓ Installed %d security update packages",
-  "security.failed": "Failed to install system security updates: %s"
+  "security.failed": "Failed to install system security updates: %s",
+  "reboot.required": "Security updates require a reboot. Rebooting in 10 seconds; save your TOTP secret above first.",
+  "reboot.failed": "Warning: automatic reboot failed; please reboot manually: %s"
 }
