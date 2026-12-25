@@ -41,7 +41,7 @@ rust-embed = "8.14.0"
 obfstr = "0.4.6"
 chrono-tz = "0.10.4"
 prost = "0.14.6"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tempfile = "3.27"
 async-trait = "0.1.92"
 matrix-sdk = { version = "0.21.0", default-features = false, features = [
