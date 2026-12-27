@@ -59,8 +59,7 @@ To update an existing installation, just run the same command again — the inst
 
 JSON format (best for simple ASCII values):
 ```bash
-# 架构在本地判定，再把对应资产的 URL 交给远端
-ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
+# The architecture is localized, and then the URL of the corresponding asset is handed over to the remoteARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
 ssh root@YOUR_SERVER_IP "wget -qO /root/installer 'https://github.com/youugiuhiuh/Wuthering_Waves_Private_Server/releases/latest/download/installer-linux-$ARCH' && chmod +x /root/installer"
 ssh -T root@YOUR_SERVER_IP /root/installer --setup-stdin <<'JSONEOF'
 {"token":"YOUR_BOT_TOKEN","admin_id":"YOUR_ADMIN_ID","totp_secret":"","matrix_homeserver":"https://matrix.org","matrix_username":"@bot:matrix.org","matrix_password":"YOUR_PASSWORD","matrix_room_id":"!room:matrix.org"}
@@ -69,8 +68,7 @@ JSONEOF
 
 Key=value format (avoids JSON quoting, recommended for passwords with special/non-ASCII characters):
 ```bash
-# 架构在本地判定，再把对应资产的 URL 交给远端
-ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
+# The architecture is localized, and then the URL of the corresponding asset is handed over to the remoteARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; esac
 ssh root@YOUR_SERVER_IP "wget -qO /root/installer 'https://github.com/youugiuhiuh/Wuthering_Waves_Private_Server/releases/latest/download/installer-linux-$ARCH' && chmod +x /root/installer"
 ssh -T root@YOUR_SERVER_IP /root/installer --setup-keyval <<'KVEOF'
 token=YOUR_BOT_TOKEN
