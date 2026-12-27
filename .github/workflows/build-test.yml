@@ -117,7 +117,7 @@ jobs:
         if: matrix.project.language == 'rust'
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-12-17
+          toolchain: nightly-2026-12-27
           targets: x86_64-unknown-linux-gnu
           components: rustc-codegen-cranelift
 
