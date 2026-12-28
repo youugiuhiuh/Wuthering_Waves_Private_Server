@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	version     = "2.8.11"
+	version     = "2.9.0"
 	installDir  = "/etc/wwps/aegis"
 	binaryName  = "aegis"
 	serviceName = "wwps-aegis"
