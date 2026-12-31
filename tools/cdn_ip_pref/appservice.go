@@ -12,23 +12,28 @@ import (
 
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/config"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/hosts"
+	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/netdirect"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/service"
 )
 
 const appVersion = "0.1.0"
 
 type State struct {
-	Config      config.Config `json:"config"`
-	ConfigPath  string        `json:"configPath"`
-	HostsPath   string        `json:"hostsPath"`
-	BackupPath  string        `json:"backupPath"`
-	Report      string        `json:"report"`
-	Log         string        `json:"log"`
-	ConfigError string        `json:"configError"`
-	Running     bool          `json:"running"`
-	LastOK      bool          `json:"lastOk"`
-	LastError   string        `json:"lastError"`
-	Version     string        `json:"version"`
+	Config        config.Config      `json:"config"`
+	ConfigPath    string             `json:"configPath"`
+	HostsPath     string             `json:"hostsPath"`
+	BackupPath    string             `json:"backupPath"`
+	Report        string             `json:"report"`
+	Log           string             `json:"log"`
+	ConfigError   string             `json:"configError"`
+	Running       bool               `json:"running"`
+	LastOK        bool               `json:"lastOk"`
+	LastError     string             `json:"lastError"`
+	Version       string             `json:"version"`
+	Outbound      string             `json:"outbound"`
+	OutboundError string             `json:"outboundError"`
+	Progress      service.Progress   `json:"progress"`
+	Result        *service.RunResult `json:"result"`
 }
 
 type AppService struct {
@@ -41,6 +46,8 @@ type AppService struct {
 	lastError   string
 	app         *application.App
 	serviceFunc func(cfg config.Config, dir string) *service.Service
+	progress    service.Progress
+	result      *service.RunResult
 }
 
 func NewAppService(configPath string) *AppService {
@@ -58,6 +65,7 @@ func NewAppService(configPath string) *AppService {
 	return &AppService{
 		configPath: configPath,
 		configDir:  dir,
+		progress:   service.Progress{Stage: "就绪", Percent: 0, Message: "等待运行"},
 		serviceFunc: func(cfg config.Config, dir string) *service.Service {
 			return service.NewService(cfg, dir)
 		},
@@ -65,6 +73,16 @@ func NewAppService(configPath string) *AppService {
 }
 
 func (a *AppService) logPath() string { return filepath.Join(a.configDir, "cdn-ip-pref.log") }
+
+func (a *AppService) emitProgress(p service.Progress) {
+	a.mu.Lock()
+	a.progress = p
+	app := a.app
+	a.mu.Unlock()
+	if app != nil {
+		app.Event.Emit("cdn:progress", p)
+	}
+}
 
 func (a *AppService) appendLog(text string) {
 	if err := os.MkdirAll(a.configDir, 0o755); err != nil {
@@ -103,8 +121,16 @@ func (a *AppService) GetState() State {
 	report := a.report
 	lastOK := a.lastOK
 	lastError := a.lastError
+	progress := a.progress
+	var lastResult *service.RunResult
+	if a.result != nil {
+		copyRes := *a.result
+		lastResult = &copyRes
+	}
 	a.mu.Unlock()
 	state := State{
+		Progress:   progress,
+		Result:     lastResult,
 		ConfigPath: a.configPath,
 		HostsPath:  hosts.SystemHostsPath(),
 		BackupPath: filepath.Join(a.configDir, "hosts.backup"),
@@ -119,8 +145,14 @@ func (a *AppService) GetState() State {
 	if err != nil {
 		state.Config = config.Sample()
 		state.ConfigError = err.Error()
-	} else {
+	}
+	if err == nil {
 		state.Config = cfg
+		if out, rerr := netdirect.ResolveOutbound(cfg.OutboundInterface, ""); rerr != nil {
+			state.OutboundError = rerr.Error()
+		} else {
+			state.Outbound = fmt.Sprintf("%s (index %d)", out.Interface, out.Index)
+		}
 	}
 	return state
 }
@@ -151,16 +183,24 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	}()
 	cfg, err := a.loadConfig()
 	if err != nil {
-		return a.finish(service.RunResult{OK: false, Error: err.Error()}), nil
+		res := service.RunResult{OK: false, Error: err.Error(), DryRun: dryRun}
+		a.finish(res)
+		return res, nil
 	}
+	a.emitProgress(service.Progress{Stage: "准备", Percent: 0, Message: "启动优选流程"})
 	svc := a.serviceFunc(cfg, a.configDir)
+	svc.Progress = a.emitProgress
 	res := svc.Run(dryRun, false)
 	report := svc.FormatReport(res)
 	a.finish(res)
 	a.report = report
+	a.mu.Lock()
+	copyRes := res
+	a.result = &copyRes
+	a.mu.Unlock()
 	a.appendLog(report)
 	if a.app != nil {
-		a.app.Event.Emit("cdn:report", map[string]any{"ok": res.OK, "report": report, "running": false})
+		a.app.Event.Emit("cdn:report", map[string]any{"ok": res.OK, "report": report, "running": false, "result": res})
 	}
 	return res, nil
 }
@@ -212,7 +252,9 @@ func (a *AppService) Rollback() error {
 	a.mu.Lock()
 	a.lastOK = true
 	a.lastError = ""
+	a.result = nil
 	a.mu.Unlock()
+	a.emitProgress(service.Progress{Stage: "回滚", Percent: 100, Message: msg})
 	if a.app != nil {
 		a.app.Event.Emit("cdn:report", map[string]any{"ok": true, "report": msg, "running": false})
 	}

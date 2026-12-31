@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/config"
@@ -86,6 +87,14 @@ func maxDuration(a, b time.Duration) time.Duration {
 	return a
 }
 
+type Progress struct {
+	Stage   string  `json:"stage"`
+	Current int     `json:"current"`
+	Total   int     `json:"total"`
+	Percent float64 `json:"percent"`
+	Message string  `json:"message"`
+}
+
 type Service struct {
 	Config           config.Config
 	ConfigDir        string
@@ -95,6 +104,13 @@ type Service struct {
 	OutboundResolver func(string, string) (netdirect.Outbound, error)
 	DNSResolver      func(string, []string) string
 	Rng              *rand.Rand
+	Progress         func(Progress)
+}
+
+func (s *Service) reportProgress(stage string, current, total int, percent float64, message string) {
+	if s.Progress != nil {
+		s.Progress(Progress{Stage: stage, Current: current, Total: total, Percent: percent, Message: message})
+	}
 }
 
 func NewService(cfg config.Config, configDir string) *Service {
@@ -166,7 +182,11 @@ func (s *Service) probeOne(p Prober, ip string) (selector.Candidate, bool, error
 	var latencies []float64
 	colo := ""
 	for i := 0; i < s.Config.Attempts; i++ {
-		res, err := p.Trace(ip, s.Config.Port, s.Config.Domains[0])
+		probeDomain := s.Config.ProbeDomain
+		if probeDomain == "" {
+			probeDomain = "speed.cloudflare.com"
+		}
+		res, err := p.Trace(ip, s.Config.Port, probeDomain)
 		if err != nil {
 			if isDirectBind(err) {
 				return selector.Candidate{}, false, err
@@ -218,12 +238,14 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 			return sorted[i].IP < sorted[j].IP
 		})
 		speeds := make([]float64, len(sorted))
+		s.reportProgress("吞吐", 0, 0, 70, "已关闭吞吐测速，按延迟排序")
 		return sorted, speeds, nil
 	}
 	shortlist := selector.StratifiedByColo(candidates, s.Config.ThroughputTop)
 	if len(shortlist) == 0 {
 		return nil, nil, fmt.Errorf("no candidates for throughput test")
 	}
+	s.reportProgress("吞吐", 0, len(shortlist), 60, fmt.Sprintf("吞吐初测 %d 个候选", len(shortlist)))
 	type initialItem struct {
 		cand  selector.Candidate
 		speed selector.SpeedResult
@@ -236,6 +258,7 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	results := make([]initialItem, len(shortlist))
+	var initialDone atomic.Int64
 	for i, c := range shortlist {
 		wg.Add(1)
 		go func(idx int, cand selector.Candidate) {
@@ -244,6 +267,8 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 			defer func() { <-sem }()
 			sr, err := s.downloadResult(p, cand.IP, s.Config.DownloadBytes)
 			results[idx] = initialItem{cand: cand, speed: sr, err: err}
+			done := int(initialDone.Add(1))
+			s.reportProgress("吞吐", done, len(shortlist), 60+float64(done)/float64(len(shortlist))*15, fmt.Sprintf("吞吐初测 %d/%d", done, len(shortlist)))
 		}(i, c)
 	}
 	wg.Wait()
@@ -274,9 +299,10 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 		speed float64
 	}
 	var ranked []rankedItem
-	for _, item := range valid[:finalCount] {
+	for fi, item := range valid[:finalCount] {
 		var samples []selector.SpeedResult
 		for r := 0; r < s.Config.FinalRounds; r++ {
+			s.reportProgress("吞吐", fi*s.Config.FinalRounds+r+1, finalCount*s.Config.FinalRounds, 75+float64(fi*s.Config.FinalRounds+r)/float64(finalCount*s.Config.FinalRounds)*10, fmt.Sprintf("吞吐决赛 %d/%d 轮 %d", fi+1, finalCount, r+1))
 			sr, err := s.downloadResult(p, item.cand.IP, s.Config.FinalBytes)
 			if err != nil && isDirectBind(err) {
 				return nil, nil, err
@@ -473,10 +499,12 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	started := time.Now()
 	result = RunResult{Entries: map[string]string{}, StartedAt: started.UTC().Format(time.RFC3339), DryRun: dryRun || plan}
 	noWrite := dryRun || plan
+	s.reportProgress("准备", 0, 0, 1, "读取 hosts 与配置")
 	fail := func(err error) RunResult {
 		result.OK = false
 		result.Error = err.Error()
 		result.DurationMs = float64(time.Since(started).Microseconds()) / 1000.0
+		s.reportProgress("失败", 0, 0, 100, err.Error())
 		return result
 	}
 	_, _, existing, err := s.readExisting()
@@ -508,6 +536,7 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	if err != nil {
 		return fail(err)
 	}
+	s.reportProgress("采样", 0, len(sampled), 5, fmt.Sprintf("抽取 %d 个候选 IP", len(sampled)))
 	type probeOut struct {
 		cand selector.Candidate
 		ok   bool
@@ -529,6 +558,7 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	var wg sync.WaitGroup
 	var firstBindErr error
 	var bindMu sync.Mutex
+	var probeDone atomic.Int64
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
@@ -536,6 +566,8 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 			for idx := range jobs {
 				cand, ok, err := s.probeOne(prober, sampled[idx])
 				probeResults[idx] = probeOut{cand: cand, ok: ok, err: err}
+				done := int(probeDone.Add(1))
+				s.reportProgress("探测", done, len(sampled), 10+float64(done)/float64(len(sampled))*45, fmt.Sprintf("直连探测候选 %d/%d", done, len(sampled)))
 				if err != nil && isDirectBind(err) {
 					bindMu.Lock()
 					if firstBindErr == nil {
@@ -558,8 +590,9 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	}
 	candidates := selector.FilterCandidates(rawCandidates, s.Config.MaxLatencyMs, s.Config.MaxLoss)
 	if len(candidates) == 0 {
-		return fail(fmt.Errorf("no usable Cloudflare candidate IP found"))
+		return fail(fmt.Errorf("no usable Cloudflare candidate IP found (sampled %d, trace-ok %d, filtered out by max_latency_ms=%.0f/max_loss=%.2f)", len(sampled), len(rawCandidates), s.Config.MaxLatencyMs, s.Config.MaxLoss))
 	}
+	s.reportProgress("筛选", len(candidates), len(sampled), 58, fmt.Sprintf("可用候选 %d/%d", len(candidates), len(sampled)))
 	ranked, speeds, err := s.rankCandidates(prober, candidates)
 	if err != nil {
 		return fail(err)
@@ -569,7 +602,8 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 		entries[k] = v
 	}
 	decisions := make([]Decision, 0, len(s.Config.Domains))
-	for _, domain := range s.Config.Domains {
+	for di, domain := range s.Config.Domains {
+		s.reportProgress("验证", di+1, len(s.Config.Domains), 85+float64(di)/float64(len(s.Config.Domains))*13, fmt.Sprintf("逐域名验证 %s (%d/%d)", domain, di+1, len(s.Config.Domains)))
 		decision, shouldWrite, newIP, err := s.decideDomain(prober, domain, ranked, speeds, existing[domain])
 		if err != nil {
 			return fail(err)
@@ -584,6 +618,7 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 		}
 	}
 	if !noWrite {
+		s.reportProgress("写入", 0, 1, 98, "写入 hosts 受管区块")
 		protectedSet := map[string]bool{}
 		for k := range existing {
 			protectedSet[k] = true
@@ -604,6 +639,7 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	result.Decisions = decisions
 	result.Entries = entries
 	result.DurationMs = float64(time.Since(started).Microseconds()) / 1000.0
+	s.reportProgress("完成", 1, 1, 100, fmt.Sprintf("完成，共 %d 条 hosts 映射", len(entries)))
 	return result
 }
 

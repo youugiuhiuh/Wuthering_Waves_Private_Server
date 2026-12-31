@@ -61,7 +61,7 @@ func Default(domains []string) Config {
 		MaxCandidates:       256,
 		Attempts:            2,
 		MaxWorkers:          64,
-		MaxLatencyMs:        500,
+		MaxLatencyMs:        2000,
 		MaxLoss:             0.05,
 		ThroughputTop:       32,
 		CandidatesPerDomain: 3,
