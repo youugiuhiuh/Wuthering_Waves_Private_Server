@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/dgraph-io/badger/v4 v4.9.6
-	github.com/miekg/dns v1.1.74
+	github.com/miekg/dns v1.1.75
 	github.com/oschwald/maxminddb-golang/v2 v2.10.1
 	github.com/refraction-networking/utls v1.8.2
 	github.com/schollz/progressbar/v3 v3.19.1
