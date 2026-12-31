@@ -44,6 +44,7 @@ type Prober interface {
 	Download(ip string, port int, bytesCount int) (status int, received int, elapsed time.Duration, err error)
 	Head(ip string, port int, domain string) (netdirect.HttpResult, error)
 	GetSmall(ip string, port int, domain string) (netdirect.HttpResult, error)
+	DomainTrace(ip string, port int, domain string) (netdirect.HttpResult, error)
 }
 
 type DirectProber struct {
@@ -71,6 +72,11 @@ func (p *DirectProber) Head(ip string, port int, domain string) (netdirect.HttpR
 func (p *DirectProber) GetSmall(ip string, port int, domain string) (netdirect.HttpResult, error) {
 	timeout := timeoutOr(p.Timeout, 8*time.Second)
 	return netdirect.HTTPTLS(ip, port, domain, domain, "GET", "/", p.Outbound, timeout, map[string]string{"Range": "bytes=0-16383"}, 16384)
+}
+
+func (p *DirectProber) DomainTrace(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	timeout := timeoutOr(p.Timeout, 8*time.Second)
+	return netdirect.HTTPTLS(ip, port, domain, domain, "GET", "/cdn-cgi/trace", p.Outbound, timeout, nil, 4096)
 }
 
 func timeoutOr(t, d time.Duration) time.Duration {
@@ -336,6 +342,24 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 }
 
 func (s *Service) verify(p Prober, ip, domain string) (ok bool, ttfb float64, blockCode string, status int, err error) {
+	// Primary validation for orange-cloud/XHTTP domains: /cdn-cgi/trace works even
+	// when the origin root returns 404 (unlike HEAD /).
+	if tr, terr := p.DomainTrace(ip, s.Config.Port, domain); terr != nil {
+		if isDirectBind(terr) {
+			return false, 0, "", 0, terr
+		}
+	} else {
+		if tr.Status == 429 {
+			return false, tr.TTFBMs, "", 429, nil
+		}
+		body := string(tr.Body)
+		if code := selector.DetectBlockStatus(body); code != "" {
+			return false, tr.TTFBMs, code, tr.Status, nil
+		}
+		if tr.Status == 200 && strings.Contains(body, "colo=") {
+			return true, tr.TTFBMs, "", 200, nil
+		}
+	}
 	head, err := p.Head(ip, s.Config.Port, domain)
 	if err != nil {
 		if isDirectBind(err) {

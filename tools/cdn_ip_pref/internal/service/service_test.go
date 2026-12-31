@@ -57,6 +57,10 @@ func (f *fakeProber) Head(ip string, port int, domain string) (netdirect.HttpRes
 	return netdirect.HttpResult{Status: status, TTFBMs: ttfb}, nil
 }
 
+func (f *fakeProber) DomainTrace(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	return netdirect.HttpResult{Status: 404}, nil
+}
+
 func (f *fakeProber) GetSmall(ip string, port int, domain string) (netdirect.HttpResult, error) {
 	f.calls = append(f.calls, "small:"+ip)
 	status := f.smallStatus
@@ -228,5 +232,25 @@ func TestWriteFailureAndRollback(t *testing.T) {
 	res := svc.Run(false, false)
 	if res.OK {
 		t.Fatal("should fail backup")
+	}
+}
+
+type traceOKHead404 struct{ *fakeProber }
+
+func (t *traceOKHead404) DomainTrace(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	return netdirect.HttpResult{Status: 200, TTFBMs: 120, Body: []byte("colo=HKG\n")}, nil
+}
+
+func (t *traceOKHead404) Head(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	return netdirect.HttpResult{Status: 404, TTFBMs: 90}, nil
+}
+
+func TestXHTTPDomainValidatedByTraceEvenIfRoot404(t *testing.T) {
+	cfg := baseCfg()
+	cfg.DownloadTest = false
+	svc := newTestService(t, cfg, &traceOKHead404{fakeProber: &fakeProber{}}, "127.0.0.1 localhost\n")
+	res := svc.Run(false, false)
+	if !res.OK || res.Decisions[0].Action != "switch" || res.Entries["a.example.com"] == "" {
+		t.Fatalf("res=%+v", res)
 	}
 }
