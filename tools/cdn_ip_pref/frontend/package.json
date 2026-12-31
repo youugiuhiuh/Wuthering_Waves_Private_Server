@@ -1,0 +1,19 @@
+{
+  "name": "cdn-ip-pref-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:dev": "vite build --minify false --mode development",
+    "build": "vite build --mode production",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@wailsio/runtime": "3.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^4.9.3",
+    "vite": "^8.2.4"
+  }
+}

@@ -1,8 +1,11 @@
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-*.egg-info/
-dist/
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+build/ios/xcode/wails-path.env
+frontend/bindings
+frontend/dist/.keep
 
-!uv.lock
+!build/
+!build/**

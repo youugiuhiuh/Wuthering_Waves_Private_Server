@@ -1,80 +1,52 @@
-# cdn-ip-pref
+# CDN IP Pref
 
-跨平台（Linux / Windows）Cloudflare 边缘 IP 优选工具：扫描官方 IPv4 段 → 延迟/丢包筛选 → 机房分层 → 吞吐决赛 → 逐域名校验 → 安全写入系统 `hosts` 受管区块（可备份/回滚），可选系统托盘。
+跨平台（Windows 优先，Linux / macOS 尽力）Cloudflare 边缘 IP 优选工具：Go + Wails v3 单二进制应用，原生 GUI + 系统托盘。
 
-设计：`docs/superpowers/specs/2026-12-31-cdn-ip-pref-hosts-design.md`
+流程：内置 Cloudflare 官方 15 个 IPv4 段 → 每 /24 随机抽样 → 直连 `/cdn-cgi/trace` 延迟/丢包筛选 → 机房 `colo` 分层 → 吞吐初赛/决赛 → 逐域名 HEAD + 403/503 小 GET 检测 `1034/1003` → 基线对比 → 安全写入系统 hosts 受管区块（备份/回滚/定时自动更新）。
 
-## 前置
+## 设计
 
-- Python >= 3.10（由 uv 管理）
-- 安装 [uv](https://docs.astral.sh/uv/)
-- 写 hosts 需要管理员（Windows）/ root（Linux）
-- Linux 直连绑定需要 root 或 `CAP_NET_RAW`（`SO_BINDTODEVICE`）；Windows 使用 `IP_UNICAST_IF`
-- 域名必须已走 Cloudflare 橙云（Proxied），灰云直连域名不要用本工具
+- 设计文档：`docs/superpowers/specs/2026-12-31-cdn-ip-pref-wails-v3-design.md`
+- 实施计划：`docs/superpowers/plans/2026-12-31-cdn-ip-pref-wails.md`
 
-## 安装
+## 环境
 
-```bash
-cd tools/cdn_ip_pref
-uv sync --group dev              # 核心 + 测试，无托盘依赖
-uv sync --extra tray --group dev # 含 pystray + Pillow 托盘
-```
+- Go 1.27+、Wails CLI v3（`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`）
+- Node.js + npm（前端 Vite/TS 构建）
+- Linux：`sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev`
+- 写 hosts / `SO_BINDTODEVICE`：Linux root 或 `CAP_NET_RAW`；Windows 管理员
 
-## 使用
-
-```bash
-# 1. 生成示例配置（默认在 ~/.config/cdn-ip-pref/config.json / %APPDATA%\cdn-ip-pref\config.json）
-uv run cdn-ip-pref --init   # 已有配置时需加 --force 才覆盖
-
-# 2. 编辑 domains 等字段后
-uv run cdn-ip-pref --dry-run    # 只扫描并打印决策，不写 hosts
-uv run cdn-ip-pref --plan       # 输出 JSON 计划，不写 hosts
-sudo uv run cdn-ip-pref         # 正式写入 hosts（Windows 用管理员终端）
-sudo uv run cdn-ip-pref --rollback   # 恢复上次 hosts 备份（不需要 domains 配置有效）
-uv run cdn-ip-pref --loop 3600  # 常驻循环
-uv run cdn-ip-pref --tray       # 托盘模式（Linux 需 AppIndicator/GTK 或 Xorg）
-uv run cdn-ip-pref --once       # 显式只跑一次（默认）；--no-tray 强制无托盘
-```
-
-托盘菜单：状态/上次结果、立即优选并写入、仅测速（不写入）、回滚上次备份、打开配置、打开日志、退出。配置里的 `auto_interval_hours > 0` 时托盘会自动定时执行。
-
-核心与 CLI 只依赖标准库；托盘模式才懒加载 `pystray`/`Pillow`，缺失时提示 `uv sync --extra tray`。
-
-## 配置字段
-
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `domains` | `[]`（必填） | 需要写入 hosts 的橙云域名列表 |
-| `port` | `443` | Cloudflare 支持端口（当前项目常用 443） |
-| `ip_ranges` | 内置 CF 官方 15 个 IPv4 段 | 也可自定义；只接受 IPv4 |
-| `max_candidates` | `256` | 从每个 `/24` 随机抽一个候选后的抽样上限 |
-| `attempts` | `2` | 每个候选的 trace 探测次数 |
-| `max_workers` | `64` | 并发线程 |
-| `max_latency_ms` / `max_loss` | `500` / `0.05` | 延迟、丢包过滤 |
-| `throughput_top` | `32` | 进入吞吐初测的候选数 |
-| `candidates_per_domain` | `3` | 每域名验证候选数 |
-| `download_test` | `true` | 是否做吞吐测速；关闭则按延迟排序 |
-| `download_bytes` / `final_bytes` / `final_rounds` | 1MB / 2MB / 3 | 吞吐初测与决赛 |
-| `outbound_interface` | 自动探测 | Linux 网卡名（如 `eth0`）；Windows 接口别名或索引 |
-| `require_direct` | `true` | 直连绑定失败即中止，不降级 |
-| `min_improvement_pct` / `min_improvement_ms` | `15` / `30` | 切换 hosts 相对基线的最小改善 |
-| `auto_interval_hours` | `0`（关闭） | 托盘自动执行间隔 |
-| `probe_domain` | `speed.cloudflare.com` | 保留字段 |
-
-## 安全与直连说明
-
-- **不读代理环境变量 / 系统代理**，不做 DNS 解析（候选为 IP 字面量；CF 官方段内置）；因此测速结果不会被 TUN fake-ip 或代理污染。
-- **TUN 隔离**：Linux 用 `SO_BINDTODEVICE` 强制物理网卡；Windows 用 `IP_UNICAST_IF`（接口索引网络字节序）。自动探测失败或绑定失败直接退出，绝不退回未绑定直连。
-- **hosts 安全**：只写 `# >>> cdn-ip-pref begin` / `# <<< cdn-ip-pref end <<<` 区块；不支持 UTF-16；区块外受管域名多别名行、IPv6 映射、其他工具区块冲突都会中止；写前备份 `hosts.backup`，临时文件原子替换并读回校验；`--rollback` 恢复。
-- **1034/1003 与 429**：403/503 会补小 GET 识别 1034/1003（受限则交还 DNS、删除受管条目）；连续 2 次 HEAD 429 跳过该域名并保留旧映射。
-- 默认只写 1 个 IP（hosts 多行不是故障转移）。
-
-## 开发
+## 构建与运行
 
 ```bash
 cd tools/cdn_ip_pref
-uv run pytest -v
-uv lock --check
+wails3 build          # 产出 bin/cdn-ip-pref（Linux） / bin/cdn-ip-pref.exe（Windows）
+wails3 run            # 开发运行
+go test ./internal/...  # 核心包离线单测（不依赖 Wails/显示环境）
+go test ./...         # 需要先构建过 frontend/dist
 ```
 
-依赖变更请用 `uv add` / `uv remove`，不要手改 `uv.lock`。
+Wails 生成的 bindings 位于 `frontend/bindings`（构建时自动生成，已忽略）。首次启动会在配置目录生成示例配置（`~/.config/cdn-ip-pref/config.json` 或 `%APPDATA%\cdn-ip-pref\config.json`）；GUI 里填写自己的橙云域名保存后即可运行。
+
+Windows 单文件：`wails3 build GOOS=windows`（WebView2 系统自带）；Linux 依赖 GTK4 + WebKitGTK 6.0 运行时。
+
+## GUI / 托盘
+
+- 窗口：配置编辑（域名、阈值、并发、吞吐、出站网卡、强制直连、自动间隔、IP 段），保存校验，仅测速（dry-run）、立即优选并写入、回滚、结果表/报告、日志。
+- 关闭窗口隐藏到托盘；托盘菜单：显示窗口、立即优选并写入、仅测速、回滚、退出。
+- 配置 `auto_interval_hours > 0` 时托盘后台定时执行，每 5 秒重载配置以响应间隔修改。
+
+## 安全边界
+
+- **直连 fail-closed**：不读代理环境变量/系统代理、不做 DNS 解析（候选为 IP 字面量）；Linux 用 `SO_BINDTODEVICE`（25，需 root/CAP_NET_RAW），Windows 用 `IP_UNICAST_IF`（31，接口索引网络字节序）。自动探测失败或绑定失败整轮失败，绝不降级（除非显式 `require_direct=false`）。
+- **hosts**：只改 `# >>> cdn-ip-pref begin` / `# <<< cdn-ip-pref end <<<` 区块；仅 UTF-8/ASCII（含 BOM）；区块外受管域名任何已有映射/多别名/IPv6、其他工具区块冲突、标记异常或不在末尾都会中止；备份 `hosts.backup`，同目录临时文件+rename+读回校验，失败恢复原内容；回滚校验备份编码。
+- **决策**：全部候选 1034/1003 受限才交还 DNS（删除受管条目）；部分受限+失败保留旧映射；连续 2 次 429 跳过保留；基线 429 保留；仅当候选比基线快 ≥15% 且 ≥30ms 才切换并复核；吞吐决赛全失败淘汰。
+- 仅 IPv4，不做 tracker 导入，不改客户端 `address`/`server`（客户端保持域名 + SNI/Host）。
+- 需要刷新官方 IP 段时改配置 `ip_ranges`（内置常量，不联网抓取页面；后续刷新也只能走直连绑定 socket）。
+
+## 依赖与调试
+
+```bash
+wails3 doctor         # 检查 GTK/WebKit/Node/Go 等
+wails3 generate bindings -clean -ts -i   # 改了绑定方法后手动生成
+```

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=cdn-ip-pref
+Exec=cdn-ip-pref
+Icon=cdn-ip-pref
+Categories=Development;
+Terminal=false
+Keywords=wails
+Version=1.0
+StartupNotify=false

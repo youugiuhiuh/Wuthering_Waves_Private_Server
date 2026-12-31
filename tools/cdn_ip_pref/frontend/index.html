@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="/wails.png" />
+  <title>CDN IP Pref</title>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>CDN IP Pref</h1>
+      <p class="sub" id="version">Cloudflare 边缘 IP 优选 → hosts</p>
+    </div>
+    <div class="status" id="status">加载中…</div>
+  </header>
+
+  <main>
+    <div class="banner error hidden" id="configError"></div>
+
+    <section class="card">
+      <h2>配置 <span class="hint" id="configPath"></span></h2>
+      <div class="grid">
+        <label class="wide">域名（每行一个，必须是 Cloudflare 橙云域名）
+          <textarea id="domains" rows="4" placeholder="your.domain.example"></textarea>
+        </label>
+        <label>端口<input id="port" type="number" /></label>
+        <label>并发线程<input id="max_workers" type="number" /></label>
+        <label>候选数<input id="max_candidates" type="number" /></label>
+        <label>探测次数<input id="attempts" type="number" /></label>
+        <label>延迟上限 ms<input id="max_latency_ms" type="number" step="10" /></label>
+        <label>丢包上限 (0-1)<input id="max_loss" type="number" step="0.01" /></label>
+        <label>吞吐候选数<input id="throughput_top" type="number" /></label>
+        <label>每域名候选数<input id="candidates_per_domain" type="number" /></label>
+        <label>初测字节<input id="download_bytes" type="number" /></label>
+        <label>决赛字节<input id="final_bytes" type="number" /></label>
+        <label>决赛轮数<input id="final_rounds" type="number" /></label>
+        <label>改善 %<input id="min_improvement_pct" type="number" step="1" /></label>
+        <label>改善 ms<input id="min_improvement_ms" type="number" step="1" /></label>
+        <label>自动更新（小时，0=关闭）<input id="auto_interval_hours" type="number" step="0.5" /></label>
+        <label>指定出站网卡（留空自动）<input id="outbound_interface" type="text" /></label>
+        <label class="check"><input id="download_test" type="checkbox" /> 启用吞吐测速</label>
+        <label class="check"><input id="require_direct" type="checkbox" /> 强制直连（失败即中止）</label>
+      </div>
+      <details>
+        <summary>高级：Cloudflare IP 段（每行一个 CIDR，默认官方 15 段）</summary>
+        <textarea id="ip_ranges" rows="6"></textarea>
+      </details>
+      <div class="actions">
+        <button id="save" class="primary">保存配置</button>
+        <span class="hint" id="savedMsg"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>操作</h2>
+      <div class="actions">
+        <button id="dryRun">仅测速（不写 hosts）</button>
+        <button id="apply" class="primary">立即优选并写入</button>
+        <button id="rollback" class="danger">回滚上次备份</button>
+        <button id="refresh">刷新状态</button>
+      </div>
+      <div class="meta">
+        <span>hosts：<code id="hostsPath"></code></span>
+        <span>备份：<code id="backupPath"></code></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>本次结果</h2>
+      <pre id="report" class="output">尚未运行</pre>
+    </section>
+
+    <section class="card">
+      <h2>日志 <span class="hint" id="logPath"></span></h2>
+      <pre id="log" class="output log">暂无日志</pre>
+    </section>
+  </main>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

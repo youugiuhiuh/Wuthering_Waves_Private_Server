@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MsixPackagingToolTemplate
+    xmlns="http://schemas.microsoft.com/msix/packaging/msixpackagingtool/template/2022">
+    <Settings
+        AllowTelemetry="false"
+        ApplyACLsToPackageFiles="true"
+        GenerateCommandLineFile="true"
+        AllowPromptForPassword="false">
+    </Settings>
+    <Installer
+        Path="cdn_ip_pref"
+        Arguments=""
+        InstallLocation="C:\Program Files\\CDN IP Pref">
+    </Installer>
+    <PackageInformation
+        PackageName="CDN IP Pref"
+        PackageDisplayName="CDN IP Pref"
+        PublisherName="CN="
+        PublisherDisplayName=""
+        Version="0.1.0.0"
+        PackageDescription="Cloudflare edge IP preference for hosts">
+        <Capabilities>
+            <Capability Name="runFullTrust" />
+            
+        </Capabilities>
+        <Applications>
+            <Application
+                Id="com.cdnip.pref"
+                Description="Cloudflare edge IP preference for hosts"
+                DisplayName="CDN IP Pref"
+                ExecutableName="cdn_ip_pref"
+                EntryPoint="Windows.FullTrustApplication">
+                
+            </Application>
+        </Applications>
+        <Resources>
+            <Resource Language="en-us" />
+        </Resources>
+        <Dependencies>
+            <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" />
+        </Dependencies>
+        <Properties>
+            <Framework>false</Framework>
+            <DisplayName>CDN IP Pref</DisplayName>
+            <PublisherDisplayName></PublisherDisplayName>
+            <Description>Cloudflare edge IP preference for hosts</Description>
+            <Logo>Assets\AppIcon.png</Logo>
+        </Properties>
+    </PackageInformation>
+    <SaveLocation PackagePath="cdn_ip_pref.msix" />
+    <PackageIntegrity>
+        <CertificatePath></CertificatePath>
+    </PackageIntegrity>
+</MsixPackagingToolTemplate>

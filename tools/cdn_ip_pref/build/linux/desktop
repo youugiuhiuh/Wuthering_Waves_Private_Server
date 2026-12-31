@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=CDN IP Pref
+Comment=Cloudflare edge IP preference for hosts
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/cdn_ip_pref %u
+Terminal=false
+Type=Application
+Icon=cdn_ip_pref
+Categories=Utility;
+StartupWMClass=cdn_ip_pref
+
+ 
