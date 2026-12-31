@@ -522,30 +522,24 @@ async fn handle_sys_reboot(event: &CallbackEvent) -> HandlerResult {
 /// 一键部署 TLS 分支要创建哪些 ALPN 节点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneClickTlsPlan {
-    H2,
-    H3,
-    Dual,
+    /// 橙云：只生成 H2（TCP/443），ECH 按域名 HTTPS 记录探测结果决定。
+    OrangeH2,
+    /// 灰云：生成 H2 灰云 ECH（TCP/443）+ H3（UDP/443）双栈。
+    GreyDual,
 }
 
-/// 双栈时先 H2 再 H3：两批各自按 TCP/UDP 探测 443。
+/// 灰云双栈时先 H2 再 H3：两批各自按 TCP/UDP 探测 443。
 fn tls_alpns_for_plan(plan: OneClickTlsPlan) -> &'static [XhttpAlpn] {
     match plan {
-        OneClickTlsPlan::H2 => &[XhttpAlpn::H2],
-        OneClickTlsPlan::H3 => &[XhttpAlpn::H3],
-        OneClickTlsPlan::Dual => &[XhttpAlpn::H2, XhttpAlpn::H3],
+        OneClickTlsPlan::OrangeH2 => &[XhttpAlpn::H2],
+        OneClickTlsPlan::GreyDual => &[XhttpAlpn::H2, XhttpAlpn::H3],
     }
 }
 
-/// 双栈里 H3 失败但 H2 已成功时继续补位并交付 H2；
-/// 只有 H2 失败或单栈失败才整体中止。
+/// 灰云双栈里 H3 失败但 H2 已成功时继续补位并交付 H2；
+/// 橙云只有 H2，失败即整体中止。
 fn tls_failure_aborts(plan: OneClickTlsPlan, alpn: XhttpAlpn, created: usize) -> bool {
-    !(matches!(plan, OneClickTlsPlan::Dual) && matches!(alpn, XhttpAlpn::H3) && created > 0)
-}
-
-/// Reality 兜底是否应优先占用 443。
-/// 只有 H3-only 会留下空闲的 TCP 443；H2 与双栈都已占用，兜底必须让开。
-fn padding_prefers_443(plan: OneClickTlsPlan) -> bool {
-    matches!(plan, OneClickTlsPlan::H3)
+    !(matches!(plan, OneClickTlsPlan::GreyDual) && matches!(alpn, XhttpAlpn::H3) && created > 0)
 }
 
 pub async fn run_one_click(
@@ -682,21 +676,41 @@ pub async fn run_one_click(
             }
             XhttpDeployMode::Tls { domain, cert_paths } => {
                 let step_text = match plan {
-                    OneClickTlsPlan::Dual => t!("ops.deploy_step_xhttp_tls_dual").into_owned(),
-                    OneClickTlsPlan::H2 | OneClickTlsPlan::H3 => {
-                        t!("ops.deploy_step_xhttp_tls").into_owned()
-                    }
+                    OneClickTlsPlan::GreyDual => t!("ops.deploy_step_xhttp_tls_dual").into_owned(),
+                    OneClickTlsPlan::OrangeH2 => t!("ops.deploy_step_xhttp_tls").into_owned(),
                 };
                 send_progress(&tx, 4, 7, format!("{} ({})", step_text, ip_version.label()));
 
                 let mut tls_created = 0usize;
                 for alpn in tls_alpns_for_plan(plan) {
+                    let ech_mode = match (plan, *alpn) {
+                        (OneClickTlsPlan::GreyDual, XhttpAlpn::H2) => XhttpEchMode::Grey,
+                        (OneClickTlsPlan::OrangeH2, XhttpAlpn::H2) => {
+                            let has_ech =
+                                crate::core::xray::xhttp::domain_https_record_has_ech(domain).await;
+                            if !has_ech {
+                                let _ = adapter
+                                    .send_message(
+                                        &target,
+                                        MessageContent {
+                                            text: t!("xray.xhttp_orange_ech_skipped",
+                                                "0" => domain.as_str())
+                                            .into_owned(),
+                                            markup: None,
+                                        },
+                                    )
+                                    .await;
+                            }
+                            if has_ech {
+                                XhttpEchMode::Orange
+                            } else {
+                                XhttpEchMode::None
+                            }
+                        }
+                        _ => XhttpEchMode::None,
+                    };
                     match ConfigManager::batch_create_xhttp_tls_enhanced(
-                        domain,
-                        cert_paths,
-                        ip_version,
-                        *alpn,
-                        XhttpEchMode::Grey,
+                        domain, cert_paths, ip_version, *alpn, ech_mode,
                     )
                     .await
                     {
@@ -742,12 +756,12 @@ pub async fn run_one_click(
 
                 if !failed {
                     // Pad with Reality XHTTP to reach 20 total.
-                    // 双栈已占满 TCP/UDP 443，兜底必须让开。
+                    // 两种计划都占用 TCP 443，兜底必须让开。
                     let reality_count = 20_usize.saturating_sub(tls_created);
                     match ConfigManager::batch_create_xhttp_reality_enhanced(
                         reality_count,
                         ip_version,
-                        padding_prefers_443(plan),
+                        false,
                     )
                     .await
                     {
@@ -918,42 +932,50 @@ mod tests {
     use crate::core::security::acme::{CertPaths, XhttpDeployMode};
     use std::path::PathBuf;
 
-    /// 只有 H3-only 的 TLS 批次会把 TCP 443 留给 Reality 兜底；
-    /// H2 与双栈都占用了 TCP 443，兜底必须让开。
+    /// 灰云双栈必须先 H2（TCP 443）再 H3（UDP 443），保证两批各自探测自己的协议；
+    /// 橙云只创建 H2（TCP 443）。
     #[test]
-    fn padding_prefers_443_only_for_h3() {
-        use super::OneClickTlsPlan;
-
-        assert!(!super::padding_prefers_443(OneClickTlsPlan::H2));
-        assert!(!super::padding_prefers_443(OneClickTlsPlan::Dual));
-        assert!(super::padding_prefers_443(OneClickTlsPlan::H3));
-    }
-
-    /// 双栈必须先 H2（TCP 443）再 H3（UDP 443），保证两批各自探测自己的协议。
-    #[test]
-    fn one_click_dual_plan_creates_h2_then_h3() {
+    fn one_click_cloud_plan_alpns() {
         use super::{OneClickTlsPlan, tls_alpns_for_plan};
         use crate::core::xray::config::XhttpAlpn;
 
         assert_eq!(
-            tls_alpns_for_plan(OneClickTlsPlan::Dual),
+            tls_alpns_for_plan(OneClickTlsPlan::GreyDual),
             &[XhttpAlpn::H2, XhttpAlpn::H3]
         );
-        assert_eq!(tls_alpns_for_plan(OneClickTlsPlan::H2), &[XhttpAlpn::H2]);
-        assert_eq!(tls_alpns_for_plan(OneClickTlsPlan::H3), &[XhttpAlpn::H3]);
+        assert_eq!(
+            tls_alpns_for_plan(OneClickTlsPlan::OrangeH2),
+            &[XhttpAlpn::H2]
+        );
     }
 
-    /// 双栈里 H3 失败但 H2 已成功时，不能把已写入的 H2 节点连同链接一起丢掉；
-    /// 只有 H2 失败或单栈失败才整体中止。
+    /// 灰云双栈里 H3 失败但 H2 已成功时，不能把已写入的 H2 节点连同链接一起丢掉；
+    /// 橙云只有 H2，失败即中止。
     #[test]
     fn h3_failure_after_h2_is_partial_not_abort() {
         use super::{OneClickTlsPlan, tls_failure_aborts};
         use crate::core::xray::config::XhttpAlpn;
 
-        assert!(tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H2, 0));
-        assert!(!tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H3, 1));
-        assert!(tls_failure_aborts(OneClickTlsPlan::Dual, XhttpAlpn::H3, 0));
-        assert!(tls_failure_aborts(OneClickTlsPlan::H3, XhttpAlpn::H3, 0));
+        assert!(tls_failure_aborts(
+            OneClickTlsPlan::GreyDual,
+            XhttpAlpn::H2,
+            0
+        ));
+        assert!(!tls_failure_aborts(
+            OneClickTlsPlan::GreyDual,
+            XhttpAlpn::H3,
+            1
+        ));
+        assert!(tls_failure_aborts(
+            OneClickTlsPlan::GreyDual,
+            XhttpAlpn::H3,
+            0
+        ));
+        assert!(tls_failure_aborts(
+            OneClickTlsPlan::OrangeH2,
+            XhttpAlpn::H2,
+            0
+        ));
     }
 
     /// 一键部署的灰云说明与双栈进度文案必须三语齐全。
@@ -1099,9 +1121,10 @@ mod tests {
         );
     }
 
-    /// 回归：一键部署 TLS 分支固定传灰云 ECH 模式（H3 分支由批量函数忽略 ECH）。
+    /// 回归：一键部署 TLS 分支的 ECH 模式按云类型分派：灰云 H2 用 Grey，
+    /// 橙云 H2 走 Orange/None 探测，H3 忽略 ECH。
     #[test]
-    fn one_click_tls_branch_passes_grey_ech_mode() {
+    fn one_click_tls_branch_ech_mode_by_cloud() {
         let (_, after_mode) = one_click_mode_split();
         let call_at = after_mode
             .find("batch_create_xhttp_tls_enhanced(")
@@ -1110,8 +1133,20 @@ mod tests {
         let args = &call[..call.find(".await").expect("调用应结尾为 .await")];
 
         assert!(
-            args.contains("XhttpEchMode::Grey"),
-            "一键部署 TLS 分支必须传 XhttpEchMode::Grey"
+            args.contains("ech_mode"),
+            "TLS 批量生成必须接收 ech_mode，而不是写死"
+        );
+        assert!(
+            after_mode.contains("XhttpEchMode::Grey"),
+            "灰云 H2 应使用 Grey ECH"
+        );
+        assert!(
+            after_mode.contains("XhttpEchMode::Orange"),
+            "橙云 H2 应使用 Orange ECH"
+        );
+        assert!(
+            after_mode.contains("XhttpEchMode::None"),
+            "橙云缺 ech= 时应降级为 None"
         );
     }
 
@@ -1120,12 +1155,16 @@ mod tests {
     #[test]
     fn one_click_success_copy_matches_alpn() {
         let (_, after_mode) = one_click_mode_split();
-        let h3_at = after_mode.find("XhttpAlpn::H3").expect("应有 H3 分支");
-        let h2_at = after_mode.find("XhttpAlpn::H2").expect("应有 H2 分支");
-        let h3_done_at = after_mode
+        let done_at = after_mode
+            .find("let done_text = match alpn")
+            .expect("成功文案应位于 match alpn 内");
+        let done_block = &after_mode[done_at..];
+        let h3_at = done_block.find("XhttpAlpn::H3").expect("应有 H3 分支");
+        let h2_at = done_block.find("XhttpAlpn::H2").expect("应有 H2 分支");
+        let h3_done_at = done_block
             .find("xray.xhttp_h3_done")
             .expect("H3 成功文案应存在");
-        let h2_done_at = after_mode
+        let h2_done_at = done_block
             .find("ops.deploy_created_xhttp_tls")
             .expect("H2 成功文案应存在");
 

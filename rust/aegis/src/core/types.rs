@@ -63,9 +63,11 @@ pub enum DomainFlowSource {
     /// XHTTP TLS H3 (QUIC)：与 Standalone 共用同一条 ACME 证书流程，
     /// 只在 `DomainReady` 之后按来源选择 ALPN（H2/H3）。
     XhttpH3,
-    /// 一键部署选 H3：与 OneClick 共用同一条 ACME 流程，
-    /// 只在 `DomainReady` 之后以 H3 生成。
-    OneClickH3,
+    /// 一键部署选「橙云」：Cloudflare 代理，只生成 H2（TCP/443），
+    /// 生成前探测域名 HTTPS 记录的 `ech=` 决定是否带橙云 ECH。
+    OneClickOrange,
+    /// 一键部署选「灰云」：DNS only，生成 H2 灰云 ECH（TCP/443）+ H3（UDP/443）双栈。
+    OneClickGrey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

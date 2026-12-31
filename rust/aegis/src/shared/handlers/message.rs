@@ -111,7 +111,8 @@ pub async fn handle_message(
             }
             DomainFlowSource::Standalone
             | DomainFlowSource::OneClick
-            | DomainFlowSource::OneClickH3
+            | DomainFlowSource::OneClickOrange
+            | DomainFlowSource::OneClickGrey
             | DomainFlowSource::XhttpH2Grey
             | DomainFlowSource::XhttpH3 => {}
         }
@@ -2639,7 +2640,8 @@ mod tests {
         for source in [
             DomainFlowSource::Standalone,
             DomainFlowSource::OneClick,
-            DomainFlowSource::OneClickH3,
+            DomainFlowSource::OneClickOrange,
+            DomainFlowSource::OneClickGrey,
         ] {
             assert_eq!(
                 custom_allowlist_decision(&source, "decodo.cn"),
@@ -2746,7 +2748,8 @@ mod tests {
         for source in [
             DomainFlowSource::Standalone,
             DomainFlowSource::OneClick,
-            DomainFlowSource::OneClickH3,
+            DomainFlowSource::OneClickOrange,
+            DomainFlowSource::OneClickGrey,
         ] {
             assert_eq!(
                 custom_allowlist_decision(&source, "decodo.cn"),

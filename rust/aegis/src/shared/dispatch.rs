@@ -218,13 +218,14 @@ pub fn domain_resume_target(
     }
 }
 
-/// 一键部署的两个 ACME 来源：默认双栈；旧 H3-only 回调保持单栈。
+/// 一键部署的两个有域名来源：橙云只建 H2；灰云建 H2+H3 双栈。
+/// 旧的 `OneClick` 在升级前可能还停在域名输入，按原灰云双栈兜底。
 fn one_click_tls_plan(source: DomainFlowSource) -> OneClickTlsPlan {
     match source {
-        DomainFlowSource::OneClick => OneClickTlsPlan::Dual,
-        DomainFlowSource::OneClickH3 => OneClickTlsPlan::H3,
-        // 只有这两个来源会进入 TLS 分支；其余来源不应调用本函数。
-        _ => unreachable!("one_click_tls_plan 只处理 OneClick / OneClickH3"),
+        DomainFlowSource::OneClickOrange => OneClickTlsPlan::OrangeH2,
+        DomainFlowSource::OneClickGrey | DomainFlowSource::OneClick => OneClickTlsPlan::GreyDual,
+        // 只有这些来源会进入 TLS 分支；其余来源不应调用本函数。
+        _ => unreachable!("one_click_tls_plan 只处理 OneClickOrange / OneClickGrey"),
     }
 }
 
@@ -338,7 +339,9 @@ async fn handle_message(msg: MessageEvent, state: &AppState) -> Result<()> {
                     });
                 }
             }
-            DomainFlowSource::OneClick | DomainFlowSource::OneClickH3 => {
+            DomainFlowSource::OneClickOrange
+            | DomainFlowSource::OneClickGrey
+            | DomainFlowSource::OneClick => {
                 if let XhttpDeployMode::Tls { domain, cert_paths } = mode {
                     let event = CallbackEvent {
                         adapter: msg.adapter.clone(),
@@ -937,12 +940,12 @@ mod tests {
         );
 
         let action_oneclick = MessageAction::DomainReady {
-            source: DomainFlowSource::OneClick,
+            source: DomainFlowSource::OneClickGrey,
             mode: tls_mode("example.com"),
         };
         assert_eq!(
             domain_resume_target(&action_oneclick),
-            Some(DomainFlowSource::OneClick)
+            Some(DomainFlowSource::OneClickGrey)
         );
 
         let action_h3 = MessageAction::DomainReady {
@@ -954,13 +957,13 @@ mod tests {
             Some(DomainFlowSource::XhttpH3)
         );
 
-        let action_oneclick_h3 = MessageAction::DomainReady {
-            source: DomainFlowSource::OneClickH3,
+        let action_oneclick_orange = MessageAction::DomainReady {
+            source: DomainFlowSource::OneClickOrange,
             mode: tls_mode("example.com"),
         };
         assert_eq!(
-            domain_resume_target(&action_oneclick_h3),
-            Some(DomainFlowSource::OneClickH3)
+            domain_resume_target(&action_oneclick_orange),
+            Some(DomainFlowSource::OneClickOrange)
         );
 
         let action_h2_grey = MessageAction::DomainReady {
@@ -974,17 +977,17 @@ mod tests {
     }
 
     #[test]
-    fn one_click_source_selects_dual_plan() {
+    fn one_click_source_selects_cloud_plan() {
         use crate::core::types::DomainFlowSource;
         use crate::shared::handlers::ops::OneClickTlsPlan;
 
         assert_eq!(
-            one_click_tls_plan(DomainFlowSource::OneClick),
-            OneClickTlsPlan::Dual
+            one_click_tls_plan(DomainFlowSource::OneClickOrange),
+            OneClickTlsPlan::OrangeH2
         );
         assert_eq!(
-            one_click_tls_plan(DomainFlowSource::OneClickH3),
-            OneClickTlsPlan::H3
+            one_click_tls_plan(DomainFlowSource::OneClickGrey),
+            OneClickTlsPlan::GreyDual
         );
     }
 
