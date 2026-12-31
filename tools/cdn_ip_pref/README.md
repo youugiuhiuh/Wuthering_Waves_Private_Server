@@ -19,9 +19,9 @@
 ## 构建与运行
 
 ```bash
-cd tools/cdn_ip_pref
-wails3 build          # 产出 bin/cdn-ip-pref（Linux） / bin/cdn-ip-pref.exe（Windows）
-wails3 run            # 开发运行
+cd /home/ub/Dark/Wuthering_Waves_Private_Server/tools/cdn_ip_pref
+wails3 build          # 首次必须先构建：生成 frontend/bindings + frontend/dist + bin 可执行文件
+wails3 run            # 启动 GUI（构建后运行；或直接 ./bin/cdn-ip-pref）
 go test ./internal/...  # 核心包离线单测（不依赖 Wails/显示环境）
 go test ./...         # 需要先构建过 frontend/dist
 ```
