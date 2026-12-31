@@ -40,6 +40,7 @@ Windows 单文件：`wails3 build GOOS=windows`（WebView2 系统自带）；Lin
 
 - **直连 fail-closed**：不读代理环境变量/系统代理、不做 DNS 解析（候选为 IP 字面量）；Linux 用 `SO_BINDTODEVICE`（25，需 root/CAP_NET_RAW），Windows 用 `IP_UNICAST_IF`（31，接口索引网络字节序）。自动探测失败或绑定失败整轮失败，绝不降级（除非显式 `require_direct=false`）。
 - **hosts**：只改 `# >>> cdn-ip-pref begin` / `# <<< cdn-ip-pref end <<<` 区块；仅 UTF-8/ASCII（含 BOM）；区块外受管域名任何已有映射/多别名/IPv6、其他工具区块冲突、标记异常或不在末尾都会中止；备份 `hosts.backup`，同目录临时文件+rename+读回校验，失败恢复原内容；回滚校验备份编码。
+- **筛选**：对齐参考项目：延迟上限默认 9999ms（仅排序、不筛除），丢包按 `max_loss`（默认 0.05，参考项目同为 0.05）；吞吐初赛 32/决赛 6×3 轮 2MB；误差/无效响应淘汰。
 - **决策**：全部候选 1034/1003 受限才交还 DNS（删除受管条目）；部分受限+失败保留旧映射；连续 2 次 429 跳过保留；基线 429 保留；仅当候选比基线快 ≥15% 且 ≥30ms 才切换并复核；吞吐决赛全失败淘汰。
 - 仅 IPv4，不做 tracker 导入，不改客户端 `address`/`server`（客户端保持域名 + SNI/Host）。
 - 需要刷新官方 IP 段时改配置 `ip_ranges`（内置常量，不联网抓取页面；后续刷新也只能走直连绑定 socket）。
