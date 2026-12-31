@@ -196,3 +196,63 @@ def test_single_429_on_baseline_keeps_old(tmp_path):
     assert res.ok
     assert res.decisions[0].action == "keep"
     assert res.entries["a.example.com"] == "203.0.113.9"
+
+
+def test_partial_restricted_with_other_failures_keeps_old(tmp_path):
+    old = replace_block("127.0.0.1 localhost\n", {"a.example.com": "203.0.113.9"})
+    seen = []
+
+    class P(FakeProber):
+        def head(self, ip, port, domain):
+            seen.append(ip)
+            if len(seen) == 1:
+                return HttpResult(403, {}, b"Error 1034", 50.0, 50.0)
+            return HttpResult(500, {}, b"", 50.0, 50.0)
+
+        def get_small(self, ip, port, domain):
+            return HttpResult(403, {}, b"Error 1034", 50.0, 50.0)
+
+    svc = _service(tmp_path, _cfg(download_test=False, candidates_per_domain=2), P(), hosts=old)
+    res = svc.run()
+    assert res.ok
+    assert res.decisions[0].action == "keep"
+    assert res.entries["a.example.com"] == "203.0.113.9"
+
+
+def test_bind_error_from_prober_is_fatal(tmp_path):
+    class P(FakeProber):
+        def trace(self, ip, port, domain):
+            raise DirectBindError("bind failed")
+
+    svc = _service(tmp_path, _cfg(download_test=False), P(), hosts="127.0.0.1 localhost\n")
+    before = svc.hosts_path.read_text(encoding="utf-8")
+    res = svc.run()
+    assert not res.ok
+    assert "bind failed" in res.error
+    assert svc.hosts_path.read_text(encoding="utf-8") == before
+
+
+def test_require_direct_false_allows_unbound_fallback(tmp_path):
+    prober = FakeProber()
+    svc = _service(tmp_path, _cfg(download_test=False, require_direct=False), prober, hosts="127.0.0.1 localhost\n")
+    svc.outbound_resolver = lambda _c: (_ for _ in ()).throw(DirectBindError("no cap"))
+    res = svc.run()
+    assert res.ok
+    assert res.entries
+
+
+def test_small_get_500_is_not_1034(tmp_path):
+    old = replace_block("127.0.0.1 localhost\n", {"a.example.com": "203.0.113.9"})
+
+    class P(FakeProber):
+        def head(self, ip, port, domain):
+            return HttpResult(503, {}, b"", 50.0, 50.0)
+
+        def get_small(self, ip, port, domain):
+            return HttpResult(500, {}, b"Error 1034", 50.0, 50.0)
+
+    svc = _service(tmp_path, _cfg(download_test=False), P(), hosts=old)
+    res = svc.run()
+    assert res.ok
+    assert res.decisions[0].action == "keep"
+    assert res.entries["a.example.com"] == "203.0.113.9"

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -57,18 +58,27 @@ class Config:
 
     def __post_init__(self) -> None:
         self.domains = validate_domains(self.domains)
-        if not (1 <= int(self.port) <= 65535):
-            raise ValueError("port must be 1..65535")
         ranges: list[str] = []
         for r in self.ip_ranges or DEFAULT_IP_RANGES:
+            if not isinstance(r, str):
+                raise ValueError("ip_ranges entries must be strings")
             try:
                 net = ipaddress.ip_network(r, strict=False)
             except ValueError as exc:
                 raise ValueError(f"invalid IPv4 range: {r}") from exc
             if net.version != 4:
                 raise ValueError(f"only IPv4 ranges are supported: {r}")
+            if net.prefixlen < 12:
+                raise ValueError(f"range too broad (prefix < /12 not allowed): {r}")
             ranges.append(str(net))
         self.ip_ranges = list(dict.fromkeys(ranges))
+        if not isinstance(self.outbound_interface, str):
+            raise ValueError("outbound_interface must be a string")
+        if not isinstance(self.probe_domain, str):
+            raise ValueError("probe_domain must be a string")
+        for bname in ("download_test", "require_direct"):
+            if not isinstance(getattr(self, bname), bool):
+                raise ValueError(f"{bname} must be a boolean")
         for name, low in (
             ("max_candidates", 1),
             ("attempts", 1),
@@ -79,8 +89,17 @@ class Config:
             ("final_bytes", 1),
             ("final_rounds", 1),
         ):
-            if int(getattr(self, name)) < low:
+            try:
+                value = int(getattr(self, name))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be an integer") from exc
+            if value < low:
                 raise ValueError(f"{name} must be >= {low}")
+        for fname in ("max_latency_ms", "max_loss", "min_improvement_pct", "min_improvement_ms", "auto_interval_hours"):
+            try:
+                float(getattr(self, fname))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{fname} must be a number") from exc
         if not (0.0 <= float(self.max_loss) <= 1.0):
             raise ValueError("max_loss must be 0..1")
         if float(self.max_latency_ms) <= 0:
@@ -91,7 +110,12 @@ class Config:
             raise ValueError("auto_interval_hours must be >= 0")
         if not self.outbound_interface.isascii():
             raise ValueError("outbound_interface must be ASCII in config")
-        self.port = int(self.port)
+        try:
+            self.port = int(self.port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("port must be an integer") from exc
+        if not (1 <= self.port <= 65535):
+            raise ValueError("port must be 1..65535")
         self.max_candidates = int(self.max_candidates)
         self.attempts = int(self.attempts)
         self.max_workers = int(self.max_workers)
@@ -150,10 +174,28 @@ def _sample() -> dict:
     return data
 
 
-def init_config(path: Path) -> Path:
+def _atomic_text(path: Path, text: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_sample(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".cdn-ip-pref-cfg.", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def init_config(path: Path) -> Path:
+    path = Path(path)
+    _atomic_text(path, json.dumps(_sample(), ensure_ascii=False, indent=2) + "\n")
     return path
 
 
@@ -178,6 +220,4 @@ def load_config(path: Path) -> Config:
 
 
 def save_config(cfg: Config, path: Path) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _atomic_text(path, json.dumps(asdict(cfg), ensure_ascii=False, indent=2) + "\n")

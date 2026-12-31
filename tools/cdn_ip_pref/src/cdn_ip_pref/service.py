@@ -77,7 +77,7 @@ class RunResult:
 
 
 class DirectProber:
-    def __init__(self, outbound: Outbound, platform: str | None = None):
+    def __init__(self, outbound: Outbound | None, platform: str | None = None):
         self.outbound = outbound
         self.platform = platform
 
@@ -144,7 +144,7 @@ class Service:
         *,
         hosts_path: Path | None = None,
         backup_path: Path | None = None,
-        prober_factory: Callable[[Outbound], Prober] | None = None,
+        prober_factory: Callable[[Outbound | None], Prober] | None = None,
         outbound_resolver: Callable[[str], Outbound] | None = None,
         dns_resolver: Callable[[str, list[str]], str | None] | None = None,
         rng: random.Random | None = None,
@@ -185,6 +185,8 @@ class Service:
     ) -> SpeedResult:
         try:
             status, received, elapsed = prober.download(ip, self.config.port, bytes_count)
+        except DirectBindError:
+            raise
         except Exception:
             return SpeedResult(ip, 0.0, False)
         valid = is_valid_download(status, received, bytes_count)
@@ -196,7 +198,7 @@ class Service:
     ) -> list[tuple[Candidate, float]]:
         shortlist = stratified_by_colo(candidates, self.config.throughput_top)
         if not self.config.download_test:
-            return [(c, 0.0) for c in shortlist]
+            return [(c, 0.0) for c in sorted(candidates, key=lambda x: (x.latency_ms, x.ip))]
         with ThreadPoolExecutor(max_workers=min(8, len(shortlist) or 1)) as pool:
             initial = list(
                 pool.map(
@@ -208,14 +210,17 @@ class Service:
         if not valid_initial:
             raise RuntimeError("throughput test failed for all candidates")
         valid_initial.sort(key=lambda cs: (-cs[1].speed_mbps, cs[0].latency_ms))
-        finalists = valid_initial[: min(6, len(valid_initial))]
+        finalists = valid_initial[: min(max(6, self.config.candidates_per_domain), len(valid_initial))]
         ranked: list[tuple[Candidate, float]] = []
         for cand, _initial in finalists:
             samples: list[SpeedResult] = []
             for _ in range(self.config.final_rounds):
                 samples.append(self._download_result(prober, cand.ip, self.config.final_bytes))
             med = median_mbps(samples)
-            ranked.append((cand, med))
+            if med > 0:
+                ranked.append((cand, med))
+        if not ranked:
+            raise RuntimeError("throughput final failed for all candidates")
         ranked.sort(key=lambda cs: (-cs[1], cs[0].latency_ms))
         return ranked
 
@@ -228,6 +233,8 @@ class Service:
         """Return (ok, ttfb_ms, block_code, status). status 429 is surfaced to caller."""
         try:
             head = self._head(prober, ip, domain)
+        except DirectBindError:
+            raise
         except Exception:
             return False, 0.0, None, 0
         if head.status == 429:
@@ -235,7 +242,13 @@ class Service:
         if head.status in (403, 503):
             try:
                 small = prober.get_small(ip, self.config.port, domain)
-                code = detect_block_status(small.body.decode("utf-8", errors="replace"))
+                code = (
+                    detect_block_status(small.body.decode("utf-8", errors="replace"))
+                    if small.status in (200, 403, 503)
+                    else None
+                )
+            except DirectBindError:
+                raise
             except Exception:
                 code = None
             if code:
@@ -252,7 +265,7 @@ class Service:
         """Return (decision, should_write, ip_or_None)."""
         top = ranked[: self.config.candidates_per_domain]
         usable: list[tuple[Candidate, float]] = []
-        saw_restricted = False
+        restricted_count = 0
         block_codes: list[str] = []
         consecutive_429 = 0
         for cand, _mfps in top:
@@ -268,13 +281,13 @@ class Service:
                 continue
             consecutive_429 = 0
             if code:
-                saw_restricted = True
+                restricted_count += 1
                 block_codes.append(code)
                 continue
             if ok:
                 usable.append((cand, ttfb))
         if not usable:
-            if saw_restricted:
+            if top and restricted_count == len(top):
                 code = detect_block_status(" ".join(block_codes)) or block_codes[0]
                 return (
                     Decision(domain, "return_dns", None, old_ip, None, 0.0, f"edge IP restricted ({code})"),
@@ -364,7 +377,14 @@ class Service:
         no_write = dry_run or plan
         try:
             text, _nl, existing = self._read_existing()
-            outbound = self.outbound_resolver(self.config.outbound_interface)
+            outbound: Outbound | None
+            if self.config.require_direct:
+                outbound = self.outbound_resolver(self.config.outbound_interface)
+            else:
+                try:
+                    outbound = self.outbound_resolver(self.config.outbound_interface)
+                except DirectBindError:
+                    outbound = None
             prober = self.prober_factory(outbound)
             sampled = sample_candidates(self.config.ip_ranges, self.config.max_candidates, self.rng)
             with ThreadPoolExecutor(max_workers=min(self.config.max_workers, len(sampled) or 1)) as pool:

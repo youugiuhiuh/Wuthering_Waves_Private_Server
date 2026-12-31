@@ -24,6 +24,11 @@ def test_sample_candidates_respects_ranges_and_limit():
         assert any(ipaddress.ip_address(ip) in ipaddress.ip_network(r) for r in ("198.18.0.0/20", "203.0.113.0/24"))
 
 
+def test_sample_candidates_handles_slash31_and_slash32():
+    assert len(sample_candidates(["198.18.0.0/31"], 4, random.Random(1))) == 1
+    assert sample_candidates(["198.18.0.7/32"], 4, random.Random(1)) == ["198.18.0.7"]
+
+
 def test_sample_candidates_bounded_by_slash24_count():
     ips = sample_candidates(["198.18.0.0/24"], 5, random.Random(1))
     assert len(ips) == 1
@@ -77,6 +82,7 @@ def test_detect_block_status():
     assert detect_block_status("error code: 1003") == "1003"
     assert detect_block_status("1034 and 1003") == "1034"
     assert detect_block_status("ok") is None
+    assert detect_block_status("serial 10345") is None
 
 
 def test_head_status_whitelist():

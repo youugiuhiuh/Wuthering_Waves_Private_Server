@@ -78,12 +78,21 @@ def test_plan_prints_json(tmp_path, monkeypatch, capsys):
     assert data["ok"] is True
 
 
-def test_rollback_calls_service(tmp_path, monkeypatch):
-    p = _cfg_file(tmp_path)
-    FakeService.instances.clear()
-    monkeypatch.setattr(cli, "Service", FakeService)
+def test_rollback_works_without_valid_config(tmp_path, monkeypatch):
+    p = tmp_path / "missing.json"
+    called = []
+    monkeypatch.setattr(cli, "rollback_hosts", lambda h, b: called.append((h, b)))
+    monkeypatch.setattr(cli, "system_hosts_path", lambda: tmp_path / "hosts")
+    monkeypatch.setattr(cli, "flush_dns", lambda: None)
     assert cli.main(["--config", str(p), "--rollback"]) == 0
-    assert ("rollback",) in FakeService.instances[0].calls
+    assert called and called[0][1] == tmp_path / "hosts.backup"
+
+
+def test_init_refuses_overwrite_without_force(tmp_path, capsys):
+    p = _cfg_file(tmp_path)
+    assert cli.main(["--init", "--config", str(p)]) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert cli.main(["--init", "--force", "--config", str(p)]) == 0
 
 
 def test_bad_config_returns_2(tmp_path, capsys):

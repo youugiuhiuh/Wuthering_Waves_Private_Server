@@ -25,7 +25,23 @@ _EXCLUDED_PREFIXES = (
     "br-",
     "zt",
 )
-_WIN_EXCLUDED = ("tun", "utun", "wireguard", "wg", "sing", "mihomo", "clash", "v2ray", "tailscale", "warp", "loopback")
+_WIN_EXCLUDED = (
+    "tun",
+    "utun",
+    "wireguard",
+    "wg",
+    "sing",
+    "mihomo",
+    "clash",
+    "v2ray",
+    "tailscale",
+    "warp",
+    "loopback",
+    "openvpn",
+    "tap",
+    "zerotier",
+    "oray",
+)
 
 
 class DirectBindError(RuntimeError):
@@ -56,7 +72,9 @@ class TraceResult:
 
 
 def linux_default_interface(route_text: str) -> str | None:
-    best: tuple[int, str] | None = None
+    best_metric: int | None = None
+    best_iface: str | None = None
+    tie = False
     for line in route_text.splitlines():
         cols = line.split()
         if len(cols) < 8 or cols[0] == "Iface":
@@ -72,9 +90,15 @@ def linux_default_interface(route_text: str) -> str | None:
         low = iface.lower()
         if low == "lo" or any(low.startswith(p) for p in _EXCLUDED_PREFIXES):
             continue
-        if best is None or metric_i < best[0]:
-            best = (metric_i, iface)
-    return best[1] if best else None
+        if best_metric is None or metric_i < best_metric:
+            best_metric = metric_i
+            best_iface = iface
+            tie = False
+        elif metric_i == best_metric and iface != best_iface:
+            tie = True
+    if tie:
+        return None
+    return best_iface
 
 
 def select_windows_interface(routes: list[tuple[int, str, int]]) -> Outbound | None:
@@ -114,7 +138,7 @@ def _windows_auto_interface() -> Outbound | None:
     cmd = (
         "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | "
         "Sort-Object RouteMetric, InterfaceMetric | "
-        "ForEach-Object { \"$($_.InterfaceIndex)|$($_.InterfaceAlias)|$($_.RouteMetric)\" }"
+        "ForEach-Object { \"$($_.InterfaceIndex)|$($_.InterfaceAlias)|$($_.RouteMetric)|$($_.InterfaceMetric)\" }"
     )
     try:
         out = subprocess.run(
@@ -129,8 +153,8 @@ def _windows_auto_interface() -> Outbound | None:
     routes: list[tuple[int, str, int]] = []
     for line in out.stdout.splitlines():
         parts = line.strip().split("|")
-        if len(parts) == 3 and parts[0].strip().isdigit() and parts[2].strip().isdigit():
-            routes.append((int(parts[0]), parts[1], int(parts[2])))
+        if len(parts) == 4 and all(p.strip().isdigit() for p in (parts[0], parts[2], parts[3])):
+            routes.append((int(parts[0]), parts[1], int(parts[2]) + int(parts[3])))
     return select_windows_interface(routes)
 
 
@@ -198,13 +222,14 @@ def _open_tls(
     ip: str,
     port: int,
     sni: str,
-    outbound: Outbound,
+    outbound: Outbound | None,
     timeout: float,
     platform: str | None = None,
 ) -> ssl.SSLSocket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
-    apply_outbound(sock, outbound, platform)
+    if outbound is not None:
+        apply_outbound(sock, outbound, platform)
     try:
         sock.connect((ip, port))
     except OSError:
@@ -227,7 +252,7 @@ def tls_http(
     host: str,
     method: str,
     path: str,
-    outbound: Outbound,
+    outbound: Outbound | None,
     timeout: float = 6.0,
     headers: dict[str, str] | None = None,
     max_body: int = 1024 * 1024,
@@ -289,7 +314,7 @@ def trace_probe(
     ip: str,
     port: int,
     domain: str,
-    outbound: Outbound,
+    outbound: Outbound | None,
     timeout: float = 6.0,
     platform: str | None = None,
 ) -> TraceResult:
@@ -297,6 +322,8 @@ def trace_probe(
         res = tls_http(
             ip, port, domain, domain, "GET", "/cdn-cgi/trace", outbound, timeout, max_body=4096, platform=platform
         )
+    except DirectBindError:
+        raise
     except Exception as exc:
         return TraceResult(False, 0.0, "", str(exc))
     text = res.body.decode("utf-8", errors="replace")
@@ -313,7 +340,7 @@ def trace_probe(
 def download_probe(
     ip: str,
     port: int,
-    outbound: Outbound,
+    outbound: Outbound | None,
     bytes_count: int,
     timeout: float = 15.0,
     platform: str | None = None,

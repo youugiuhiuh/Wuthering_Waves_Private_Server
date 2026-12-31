@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -190,16 +191,28 @@ def run_tray(config_path: Path, service_factory: Callable[[Path], Service] | Non
     icon = pystray.Icon("cdn-ip-pref", build_icon_image(), "cdn-ip-pref", menu)
 
     def scheduler() -> None:
-        try:
-            cfg = load_config(config_path)
-        except Exception:
-            return
-        wait = next_run_seconds(cfg.auto_interval_hours)
-        if wait is None:
-            return
-        while not stop_event.wait(wait):
+        last_run = 0.0
+        while not stop_event.is_set():
+            try:
+                cfg = load_config(config_path)
+                wait = next_run_seconds(cfg.auto_interval_hours)
+            except Exception:
+                wait = 60.0
+            if wait is None:
+                last_run = 0.0
+                if stop_event.wait(5.0):
+                    return
+                continue
+            if last_run == 0.0:
+                last_run = time.monotonic()
+            remaining = last_run + wait - time.monotonic()
+            if remaining > 0:
+                if stop_event.wait(min(5.0, remaining)):
+                    return
+                continue
             with lock:
                 if state["running"]:
+                    last_run = time.monotonic()
                     continue
                 state["running"] = True
             update_ui(icon)
@@ -210,6 +223,7 @@ def run_tray(config_path: Path, service_factory: Callable[[Path], Service] | Non
             finally:
                 with lock:
                     state["running"] = False
+                last_run = time.monotonic()
             update_ui(icon)
 
     def setup(ic) -> None:

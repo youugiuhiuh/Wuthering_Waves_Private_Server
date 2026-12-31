@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import random
+import re
 from dataclasses import dataclass
 
 
@@ -23,6 +24,8 @@ class SpeedResult:
 
 
 def _usable_host(net: ipaddress.IPv4Network, rng: random.Random) -> str:
+    if net.prefixlen >= 31:
+        return str(ipaddress.IPv4Address(int(net.network_address) + rng.randrange(net.num_addresses)))
     first = int(net.network_address) + 1
     last = int(net.broadcast_address) - 1
     return str(ipaddress.IPv4Address(rng.randint(first, last)))
@@ -95,9 +98,9 @@ def median_mbps(results: list[SpeedResult]) -> float:
 
 
 def detect_block_status(body: str) -> str | None:
-    if "1034" in body:
+    if re.search(r"\b1034\b", body):
         return "1034"
-    if "1003" in body:
+    if re.search(r"\b1003\b", body):
         return "1003"
     return None
 

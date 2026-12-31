@@ -54,6 +54,18 @@ def test_config_rejects_bad_values():
         Config(domains=["example.com"], ip_ranges=["not-a-range"])
     with pytest.raises(ValueError):
         Config(domains=["example.com"], max_candidates=0)
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], download_test="false")
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], require_direct=0)
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], outbound_interface=123)
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], port=None)
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], ip_ranges=["0.0.0.0/0"])
+    with pytest.raises(ValueError):
+        Config(domains=["example.com"], ip_ranges=["10.0.0.0/8"])
 
 
 def test_init_and_round_trip(tmp_path):

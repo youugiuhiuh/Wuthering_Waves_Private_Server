@@ -24,15 +24,16 @@ uv sync --extra tray --group dev # 含 pystray + Pillow 托盘
 
 ```bash
 # 1. 生成示例配置（默认在 ~/.config/cdn-ip-pref/config.json / %APPDATA%\cdn-ip-pref\config.json）
-uv run cdn-ip-pref --init
+uv run cdn-ip-pref --init   # 已有配置时需加 --force 才覆盖
 
 # 2. 编辑 domains 等字段后
 uv run cdn-ip-pref --dry-run    # 只扫描并打印决策，不写 hosts
 uv run cdn-ip-pref --plan       # 输出 JSON 计划，不写 hosts
 sudo uv run cdn-ip-pref         # 正式写入 hosts（Windows 用管理员终端）
-uv run cdn-ip-pref --rollback   # 恢复上次 hosts 备份
+sudo uv run cdn-ip-pref --rollback   # 恢复上次 hosts 备份（不需要 domains 配置有效）
 uv run cdn-ip-pref --loop 3600  # 常驻循环
 uv run cdn-ip-pref --tray       # 托盘模式（Linux 需 AppIndicator/GTK 或 Xorg）
+uv run cdn-ip-pref --once       # 显式只跑一次（默认）；--no-tray 强制无托盘
 ```
 
 托盘菜单：状态/上次结果、立即优选并写入、仅测速（不写入）、回滚上次备份、打开配置、打开日志、退出。配置里的 `auto_interval_hours > 0` 时托盘会自动定时执行。

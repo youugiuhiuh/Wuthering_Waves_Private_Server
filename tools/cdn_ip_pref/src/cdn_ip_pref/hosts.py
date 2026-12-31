@@ -99,11 +99,14 @@ def validate_existing(text: str, managed_domains: list[str]) -> dict[str, str]:
             continue
         if not s or s.startswith("#"):
             continue
-        parts = s.split()
+        body = s.split("#", 1)[0].strip()
+        if not body:
+            continue
+        parts = body.split()
         if len(parts) < 2:
             continue
-        ip_token = parts[0].split("#", 1)[0]
-        host_tokens = [p.split("#", 1)[0].lower() for p in parts[1:]]
+        ip_token = parts[0]
+        host_tokens = [p.lower() for p in parts[1:]]
         if not domains.intersection(host_tokens):
             continue
         if in_other:
@@ -112,6 +115,7 @@ def validate_existing(text: str, managed_domains: list[str]) -> dict[str, str]:
             raise HostsError(f"IPv6 mapping for protected domain at line {lineno}")
         if len(parts) > 2:
             raise HostsError(f"multi-alias line for protected domain at line {lineno}")
+        raise HostsError(f"existing mapping outside managed block for protected domain at line {lineno}")
     return managed
 
 
@@ -204,11 +208,11 @@ def write_hosts(
         if check != new_raw:
             raise HostsError("hosts read-back verification failed")
     except HostsError:
-        if hosts_path.exists() and hosts_path.read_bytes() != raw and raw:
+        if hosts_path.exists() and hosts_path.read_bytes() != raw:
             _atomic_write(hosts_path, raw, mode)
         raise
     except OSError as exc:
-        if hosts_path.exists() and hosts_path.read_bytes() != raw and raw:
+        if hosts_path.exists() and hosts_path.read_bytes() != raw:
             try:
                 _atomic_write(hosts_path, raw, mode)
             except OSError:
@@ -223,6 +227,10 @@ def rollback_hosts(hosts_path: Path, backup_path: Path) -> None:
     if not backup_path.exists():
         raise HostsError(f"backup not found: {backup_path}")
     raw = backup_path.read_bytes()
+    try:
+        decode_hosts(raw)
+    except HostsError as exc:
+        raise HostsError(f"invalid hosts backup: {exc}") from exc
     hosts_path = Path(hosts_path)
     mode = hosts_path.stat().st_mode & 0o7777 if hosts_path.exists() else None
     try:
@@ -258,5 +266,5 @@ def flush_dns() -> None:
                     break
                 except (OSError, subprocess.TimeoutExpired):
                     continue
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         pass

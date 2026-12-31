@@ -70,6 +70,8 @@ def test_validate_existing_conflicts():
     with pytest.raises(HostsError):
         validate_existing("203.0.113.1 a.example.com b.example.com\n", ["a.example.com"])
     with pytest.raises(HostsError):
+        validate_existing("203.0.113.1 a.example.com\n", ["a.example.com"])
+    with pytest.raises(HostsError):
         validate_existing("2001:db8::1 a.example.com\n", ["a.example.com"])
     with pytest.raises(HostsError):
         validate_existing(

@@ -26,6 +26,8 @@ wlan0\t00000000\t0100A8C0\t0003\t0\t0\t200\t00000000\t0\t0\t0
 
 def test_linux_default_interface_skips_tun_and_takes_lowest_physical():
     assert linux_default_interface(ROUTE) == "eth0"
+    tie = ROUTE.replace("eth0\t00000000\t0100A8C0\t0003\t0\t0\t100", "eth0\t00000000\t0100A8C0\t0003\t0\t0\t100") + "eth1\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    assert linux_default_interface(tie) is None
     only_tun = "\n".join(l for l in ROUTE.splitlines() if "tun0" in l or "wg0" in l)
     assert linux_default_interface(only_tun) is None
 
@@ -135,6 +137,15 @@ def test_trace_probe_ok_and_failure(monkeypatch):
     monkeypatch.setattr("cdn_ip_pref.net._open_tls", _fake_opener(resp2, []))
     r2 = trace_probe("203.0.113.10", 443, "example.com", Outbound("eth0", 2))
     assert not r2.ok and r2.error
+
+
+def test_trace_probe_propagates_bind_error(monkeypatch):
+    def boom(*_a, **_k):
+        raise DirectBindError("bind failed")
+
+    monkeypatch.setattr("cdn_ip_pref.net._open_tls", boom)
+    with pytest.raises(DirectBindError):
+        trace_probe("203.0.113.10", 443, "example.com", Outbound("eth0", 2))
 
 
 def test_download_probe(monkeypatch):
