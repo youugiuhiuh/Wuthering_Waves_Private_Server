@@ -40,7 +40,7 @@ fn test_onedrive_config_default_initialization() {
     );
 
     // 2. remote_folder 规范化去除前后斜杠
-    assert_eq!(config.remote_folder, "xray_sync");
+    assert_eq!(config.endpoint, "xray_sync");
 
     // 3. secrets 自动包含内置的 ONEDRIVE_DEFAULT_CLIENT_ID 与 ONEDRIVE_DEFAULT_CLIENT_SECRET
     assert_eq!(

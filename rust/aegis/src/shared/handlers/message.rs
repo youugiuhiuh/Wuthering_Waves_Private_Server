@@ -3883,18 +3883,17 @@ region = us-east-1
     fn test_build_preset_xdrive_config_maps_endpoints() {
         let cfg = build_preset_xdrive_config("filebase", "bucket", "ak", "sk").expect("filebase");
         let s3 = cfg.s3.expect("s3 config");
-        assert_eq!(s3.endpoint, "https://s3.filebase.io");
+        assert_eq!(cfg.endpoint, "https://s3.filebase.io/bucket");
         assert_eq!(s3.region, "auto");
-        assert!(s3.path_style);
+        assert_eq!(s3.prefix, "aegis-xdrive");
 
         let cfg = build_preset_xdrive_config("ibm", "bucket", "ak", "sk").expect("ibm");
         let s3 = cfg.s3.expect("s3 config");
         assert_eq!(
-            s3.endpoint,
-            "https://s3.ap.cloud-object-storage.appdomain.cloud"
+            cfg.endpoint,
+            "https://s3.ap.cloud-object-storage.appdomain.cloud/bucket"
         );
         assert_eq!(s3.region, "ap");
-        assert!(s3.path_style);
 
         assert!(build_preset_xdrive_config("custom", "bucket", "ak", "sk").is_none());
         assert!(build_preset_xdrive_config("tigris", "bucket", "ak", "sk").is_none());
