@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/config"
+	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/elevate"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/hosts"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/netdirect"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/service"
@@ -48,6 +49,8 @@ type AppService struct {
 	serviceFunc func(cfg config.Config, dir string) *service.Service
 	progress    service.Progress
 	result      *service.RunResult
+	elevated    func() bool
+	elevate     func(elevate.Action, string) error
 }
 
 func NewAppService(configPath string) *AppService {
@@ -66,6 +69,8 @@ func NewAppService(configPath string) *AppService {
 		configPath: configPath,
 		configDir:  dir,
 		progress:   service.Progress{Stage: "就绪", Percent: 0, Message: "等待运行"},
+		elevated:   func() bool { return isElevated() },
+		elevate:    func(a elevate.Action, dir string) error { return runHostAction(a, dir) },
 		serviceFunc: func(cfg config.Config, dir string) *service.Service {
 			return service.NewService(cfg, dir)
 		},
@@ -189,8 +194,50 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	}
 	a.emitProgress(service.Progress{Stage: "准备", Percent: 0, Message: "启动优选流程"})
 	svc := a.serviceFunc(cfg, a.configDir)
-	svc.Progress = a.emitProgress
-	res := svc.Run(dryRun, false)
+	_ = svc
+	svc.Progress = func(p service.Progress) {
+		// During non-elevated Apply the first pass is a plan; suppress its 100% completion.
+		if !dryRun && !a.elevated() && p.Stage == "完成" {
+			return
+		}
+		a.emitProgress(p)
+	}
+	var res service.RunResult
+	if !dryRun && !a.elevated() {
+		// Compute plan as the normal user, then elevate only for the hosts write.
+		res = svc.Run(true, false)
+		if res.OK {
+			a.emitProgress(service.Progress{Stage: "提权", Percent: 98, Message: "请求管理员权限写入 hosts"})
+			protectedSet := map[string]bool{}
+			for _, d := range cfg.Domains {
+				protectedSet[d] = true
+			}
+			for k := range res.Entries {
+				protectedSet[k] = true
+			}
+			protected := make([]string, 0, len(protectedSet))
+			for k := range protectedSet {
+				protected = append(protected, k)
+			}
+			action := elevate.Action{
+				Mode:       "apply",
+				Entries:    res.Entries,
+				Protected:  protected,
+				HostsPath:  svc.HostsPath,
+				BackupPath: svc.BackupPath,
+			}
+			if err := a.elevate(action, a.configDir); err != nil {
+				res.OK = false
+				res.Error = err.Error()
+				a.emitProgress(service.Progress{Stage: "失败", Percent: 100, Message: err.Error()})
+			} else {
+				res.DryRun = false
+				a.emitProgress(service.Progress{Stage: "完成", Percent: 100, Message: fmt.Sprintf("已写入 %d 条 hosts 映射", len(res.Entries))})
+			}
+		}
+	} else {
+		res = svc.Run(dryRun, false)
+	}
 	report := svc.FormatReport(res)
 	a.finish(res)
 	a.report = report
@@ -238,12 +285,14 @@ func (a *AppService) Rollback() error {
 		a.running = false
 		a.mu.Unlock()
 	}()
-	cfg, err := a.loadConfig()
-	if err != nil {
-		return err
+	a.emitProgress(service.Progress{Stage: "回滚", Percent: 50, Message: "请求管理员权限恢复 hosts"})
+	action := elevate.Action{
+		Mode:       "rollback",
+		HostsPath:  hosts.SystemHostsPath(),
+		BackupPath: filepath.Join(a.configDir, "hosts.backup"),
 	}
-	svc := a.serviceFunc(cfg, a.configDir)
-	if err := svc.Rollback(); err != nil {
+	if err := a.elevate(action, a.configDir); err != nil {
+		a.emitProgress(service.Progress{Stage: "失败", Percent: 100, Message: err.Error()})
 		return err
 	}
 	msg := "hosts rolled back from backup"

@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 	"runtime"
 	"time"
 
@@ -20,6 +21,9 @@ var assets embed.FS
 var trayIcon []byte
 
 func main() {
+	if code := handleElevatedArgs(os.Args); code >= 0 {
+		os.Exit(code)
+	}
 	appSvc := NewAppService("")
 	app := application.New(application.Options{
 		Name:        "cdn-ip-pref",

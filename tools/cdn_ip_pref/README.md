@@ -14,7 +14,7 @@
 - Go 1.27+、Wails CLI v3（`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`）
 - Node.js + npm（前端 Vite/TS 构建）
 - Linux：`sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev`
-- 写 hosts / `SO_BINDTODEVICE`：Linux root 或 `CAP_NET_RAW`；Windows 管理员
+- 写 hosts：GUI 以普通用户运行即可；点「立即优选并写入/回滚」时会通过 Linux `pkexec` / Windows UAC 仅提权执行写 hosts 辅助进程。`SO_BINDTODEVICE` 若普通用户无权限，仍建议 root 或 `CAP_NET_RAW` 运行（或设置 `require_direct=false` 显式降级）。
 
 ## 构建与运行
 
