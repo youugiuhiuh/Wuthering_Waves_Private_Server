@@ -76,12 +76,10 @@ func runHostAction(action elevate.Action, payloadDir string) error {
 			}
 			return nil
 		}
-		if !errors.Is(rerr, os.ErrNotExist) {
-			// partial write; retry shortly
-			time.Sleep(100 * time.Millisecond)
-			continue
+		if errors.Is(rerr, os.ErrPermission) {
+			return errors.New("elevated helper result is not readable (permission denied)")
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return errors.New("elevated helper timed out (elevation cancelled or no result)")
 }

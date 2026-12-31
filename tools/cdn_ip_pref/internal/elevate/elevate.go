@@ -47,7 +47,11 @@ func WriteResult(path string, err error) error {
 	if merr != nil {
 		return merr
 	}
-	return os.WriteFile(path, b, 0o600)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		return err
+	}
+	// pkexec/UAC helper runs as root; ensure the normal-user GUI can read it.
+	return os.Chmod(path, 0o644)
 }
 
 func ReadResult(path string) (Result, error) {
