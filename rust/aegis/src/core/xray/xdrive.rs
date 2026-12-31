@@ -30,10 +30,9 @@ pub enum XdriveService {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct S3Config {
-    pub endpoint: String,
     pub region: String,
-    pub bucket: String,
-    pub path_style: bool,
+    /// 对象 key 前缀（旧 schema 的 remoteFolder 文件夹名）
+    pub prefix: String,
 }
 
 /// XDRIVE 流控参数速查（时间单位均为毫秒，`segment_bytes` 为字节）：
@@ -61,7 +60,9 @@ pub struct S3Config {
 #[serde(rename_all = "camelCase")]
 pub struct XdriveConfig {
     pub service: XdriveService,
-    pub remote_folder: String,
+    /// S3 是完整 bucket URL，其它服务是文件夹/目录；旧名 remoteFolder 仍作为别名被上游接受
+    #[serde(alias = "remoteFolder")]
+    pub endpoint: String,
     pub secrets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s3: Option<S3Config>,
@@ -83,6 +84,101 @@ pub struct XdriveConfig {
     /// 未设置时引擎默认 300s（= 17,280 次 LIST/月 的空闲地板）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_ttl_seconds: Option<u32>,
+}
+
+/// 拼接 S3 bucket URL：路径寻址 `{endpoint}/{bucket}`，虚拟主机寻址 `https://{bucket}.{host}`。
+fn s3_bucket_url(endpoint: &str, bucket: &str, path_style: bool) -> String {
+    let lower = endpoint.to_ascii_lowercase();
+    let base = if lower.starts_with("http://") || lower.starts_with("https://") {
+        endpoint.trim_end_matches('/').to_string()
+    } else {
+        format!("https://{}", endpoint.trim_end_matches('/'))
+    };
+    let bucket = bucket.trim_end_matches('/');
+    if path_style {
+        return format!("{base}/{bucket}");
+    }
+    match base.split_once("://") {
+        Some((scheme, host)) => format!("{scheme}://{bucket}.{host}"),
+        None => format!("{base}/{bucket}"),
+    }
+}
+
+/// 对齐上游 `validS3Name`：无控制字符/反斜杠，无空段、`.`、`..`。
+fn valid_s3_name(name: &str) -> bool {
+    name.chars().all(|c| c >= ' ' && c != '\x7f' && c != '\\')
+        && name
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
+/// 上游 `s3Prefix` 的默认值与尾斜杠归一化。
+fn s3_prefix(prefix: &str) -> &str {
+    if prefix.is_empty() {
+        "xdrive"
+    } else {
+        prefix.strip_suffix('/').unwrap_or(prefix)
+    }
+}
+
+/// 对齐上游 `ValidateS3Config` 的 endpoint 规则（scheme/host/userinfo/query/fragment/bucket 路径）。
+fn validate_s3_endpoint(endpoint: &str) -> Result<()> {
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        bail!("S3 endpoint 必须是 bucket 的 http(s) URL（如 https://bucket.s3.example.org）");
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        bail!("S3 endpoint 必须以 http:// 或 https:// 开头");
+    }
+    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..split];
+    let path = &rest[split..];
+    if authority.is_empty() || hostname(authority).is_empty() {
+        bail!("S3 endpoint 缺少合法主机名");
+    }
+    if authority.contains('@') {
+        bail!("S3 endpoint 不能包含用户名或密码");
+    }
+    if rest.contains('?') {
+        bail!("S3 endpoint 不能包含查询串");
+    }
+    if rest.contains('#') {
+        bail!("S3 endpoint 不能包含 fragment");
+    }
+    // 近似 upstream 的 httpguts.ValidHostHeader
+    if authority.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}')
+    }) {
+        bail!("S3 endpoint 主机名不合法");
+    }
+    if path.contains('%') {
+        // 不对路径做百分号解码（上游 url.Parse 会解码后再校验），直接拒绝更安全
+        bail!("S3 bucket 路径不能包含百分号编码: {path}");
+    }
+    if path == "/" {
+        bail!("S3 bucket 路径不能为空（endpoint 缺失 bucket 名称）");
+    }
+    if path.len() > 1 {
+        // 对齐上游：只去一个前导斜杠和一个尾斜杠
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        let bucket_path = trimmed.strip_suffix('/').unwrap_or(trimmed);
+        if !valid_s3_name(bucket_path) {
+            bail!("S3 bucket 路径不合法: {path}");
+        }
+    }
+    Ok(())
+}
+
+/// 从 authority 取主机名（去掉 `:port`，忽略 IPv6 方括号）。
+fn hostname(authority: &str) -> &str {
+    let host_port = authority;
+    match host_port.rfind(':') {
+        Some(i) if !host_port[i + 1..].contains(']') => &host_port[..i],
+        _ => host_port,
+    }
+    .trim_start_matches('[')
+    .trim_end_matches(']')
 }
 
 // 新增云存储平台时，不要直接把 new_s3() 的通用默认值当成最终参数。务必：
@@ -117,20 +213,13 @@ impl XdriveConfig {
         secret_access_key: &str,
         folder: &str,
     ) -> Self {
-        let endpoint_url = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-            endpoint.trim_end_matches('/').to_string()
-        } else {
-            format!("https://{}", endpoint.trim_end_matches('/'))
-        };
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(endpoint, bucket, true),
             secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
             s3: Some(S3Config {
-                endpoint: endpoint_url,
                 region: "auto".to_string(),
-                bucket: bucket.to_string(),
-                path_style: true,
+                prefix: folder.to_string(),
             }),
             segment_bytes: Some(512 * 1024), // 512KB 黄金平衡分片 (避免小分片导致的 API 往返与签名开销膨胀)
             poll_interval_ms: Some(50),      // 50ms 稳健轮询 (匹配边缘网络常规延迟，避免空轮询风暴)
@@ -187,13 +276,15 @@ impl XdriveConfig {
         let path_style = !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(
+                &format!("https://s3.{region}.amazonaws.com"),
+                bucket,
+                path_style,
+            ),
             secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
             s3: Some(S3Config {
-                endpoint: format!("https://s3.{region}.amazonaws.com"),
                 region: region.to_string(),
-                bucket: bucket.to_string(),
-                path_style,
+                prefix: folder.to_string(),
             }),
             segment_bytes: Some(1024 * 1024),
             poll_interval_ms: Some(50),
@@ -218,15 +309,15 @@ impl XdriveConfig {
     ) -> Self {
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(
+                &format!("https://{namespace}.compat.objectstorage.{region}.oraclecloud.com"),
+                bucket,
+                true,
+            ),
             secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
             s3: Some(S3Config {
-                endpoint: format!(
-                    "https://{namespace}.compat.objectstorage.{region}.oraclecloud.com"
-                ),
                 region: region.to_string(),
-                bucket: bucket.to_string(),
-                path_style: true,
+                prefix: folder.to_string(),
             }),
             segment_bytes: Some(1024 * 1024),
             poll_interval_ms: Some(50),
@@ -253,13 +344,15 @@ impl XdriveConfig {
         let path_style = !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(
+                &format!("https://s3.{region}.backblazeb2.com"),
+                bucket,
+                path_style,
+            ),
             secrets: vec![key_id.to_string(), application_key.to_string()],
             s3: Some(S3Config {
-                endpoint: format!("https://s3.{region}.backblazeb2.com"),
                 region: region.to_string(),
-                bucket: bucket.to_string(),
-                path_style,
+                prefix: folder.to_string(),
             }),
             segment_bytes: Some(512 * 1024),  // 512KB 黄金分片
             poll_interval_ms: Some(500),      // 500ms 中度稳健轮询 (破2秒线，日调用安全)
@@ -281,13 +374,11 @@ impl XdriveConfig {
     ) -> Self {
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(FILEBASE_S3_ENDPOINT, bucket, true),
             secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
             s3: Some(S3Config {
-                endpoint: FILEBASE_S3_ENDPOINT.to_string(),
                 region: "auto".to_string(),
-                bucket: bucket.to_string(),
-                path_style: true,
+                prefix: folder.to_string(),
             }),
             // 50MB 端到端 A/B：4MB 分片 ~19MB/s；1MB 只有 ~10MB/s，8MB/16MB 开始回落。
             segment_bytes: Some(4 * 1024 * 1024),
@@ -336,13 +427,11 @@ impl XdriveConfig {
             path_style || !Self::is_s3_virtual_hosted_compatible_bucket(bucket);
         Self {
             service: XdriveService::S3,
-            remote_folder: folder.to_string(),
+            endpoint: s3_bucket_url(endpoint, bucket, effective_path_style),
             secrets: vec![access_key_id.to_string(), secret_access_key.to_string()],
             s3: Some(S3Config {
-                endpoint: endpoint.to_string(),
                 region: region.to_string(),
-                bucket: bucket.to_string(),
-                path_style: effective_path_style,
+                prefix: folder.to_string(),
             }),
             segment_bytes: Some(1024 * 1024),
             poll_interval_ms: Some(50),
@@ -364,7 +453,7 @@ impl XdriveConfig {
     ) -> Self {
         Self {
             service: XdriveService::GoogleDrive,
-            remote_folder: folder_id.to_string(),
+            endpoint: folder_id.to_string(),
             secrets: vec![
                 client_id.to_string(),
                 client_secret.to_string(),
@@ -401,7 +490,7 @@ impl XdriveConfig {
     ) -> Self {
         Self {
             service: XdriveService::OneDrive,
-            remote_folder: folder.trim_matches('/').to_string(),
+            endpoint: folder.trim_matches('/').to_string(),
             secrets: vec![
                 client_id.to_string(),
                 client_secret.to_string(),
@@ -468,11 +557,13 @@ impl XdriveConfig {
 
     /// 校验配置合法性（对齐 Xray-core transport/internet/xdrive/s3.go 规范）
     pub fn validate(&self) -> Result<()> {
-        if self.remote_folder.trim().is_empty() {
-            bail!("remoteFolder 不能为空");
-        }
-        if self.remote_folder.contains("..") {
-            bail!("remoteFolder 不能包含相对路径 '..'");
+        if self.service != XdriveService::S3 {
+            if self.endpoint.trim().is_empty() {
+                bail!("endpoint 不能为空");
+            }
+            if self.endpoint.contains("..") {
+                bail!("endpoint 不能包含相对路径 '..'");
+            }
         }
 
         match self.service {
@@ -482,17 +573,30 @@ impl XdriveConfig {
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("S3 服务模式必须提供 s3 配置对象"))?;
 
-                if !s3.endpoint.starts_with("http://") && !s3.endpoint.starts_with("https://") {
-                    bail!("S3 endpoint 必须以 http:// 或 https:// 开头");
+                validate_s3_endpoint(&self.endpoint)?;
+                if s3.region.chars().any(|c| {
+                    c < ' ' || c == '\x7f' || c == '/' || c == ',' || c == ' ' || c == '\t'
+                }) {
+                    bail!("S3 region 不合法: {}", s3.region);
                 }
-                if s3.bucket.trim().is_empty() || s3.bucket.contains('/') {
-                    bail!("S3 bucket 名称不能为空且不得包含路径分隔符 '/'");
+                if !valid_s3_name(s3_prefix(&s3.prefix)) {
+                    bail!("S3 对象前缀 prefix 不合法: {}", s3.prefix);
                 }
                 if self.secrets.len() < 2 || self.secrets.len() > 3 {
                     bail!("S3 密钥参数 secrets 数量必须为 2（AK, SK）或 3（含 SessionToken）");
                 }
                 if self.secrets[0].trim().is_empty() || self.secrets[1].trim().is_empty() {
                     bail!("S3 AccessKeyID 与 SecretAccessKey 不能为空");
+                }
+                if self.secrets[0].contains(['/', ' ', ',', '\t']) {
+                    bail!("S3 AccessKeyID 不合法");
+                }
+                if self
+                    .secrets
+                    .iter()
+                    .any(|s| s.chars().any(|c| (c < ' ' && c != '\t') || c == '\x7f'))
+                {
+                    bail!("S3 密钥包含非法控制字符");
                 }
                 Ok(())
             }
@@ -552,13 +656,11 @@ impl XdriveConfig {
 
                 let config = Self {
                     service: XdriveService::S3,
-                    remote_folder: folder.to_string(),
+                    endpoint: s3_bucket_url("https://storage.yandexcloud.net", bucket, true),
                     secrets: vec![ak.to_string(), sk.to_string()],
                     s3: Some(S3Config {
-                        endpoint: "https://storage.yandexcloud.net".to_string(),
                         region: "ru-central1".to_string(),
-                        bucket: bucket.to_string(),
-                        path_style: true,
+                        prefix: folder.to_string(),
                     }),
                     segment_bytes: Some(1024 * 1024),
                     poll_interval_ms: Some(50),
@@ -590,13 +692,11 @@ impl XdriveConfig {
 
                 let config = Self {
                     service: XdriveService::S3,
-                    remote_folder: folder.to_string(),
+                    endpoint: s3_bucket_url("https://s3.ir-thr-at1.arvanstorage.ir", bucket, true),
                     secrets: vec![ak.to_string(), sk.to_string()],
                     s3: Some(S3Config {
-                        endpoint: "https://s3.ir-thr-at1.arvanstorage.ir".to_string(),
                         region: "ir-thr-at1".to_string(),
-                        bucket: bucket.to_string(),
-                        path_style: true,
+                        prefix: folder.to_string(),
                     }),
                     segment_bytes: Some(1024 * 1024),
                     poll_interval_ms: Some(50),
@@ -650,13 +750,11 @@ impl XdriveConfig {
 
                 let config = Self {
                     service: XdriveService::S3,
-                    remote_folder: folder.to_string(),
+                    endpoint: s3_bucket_url(endpoint, bucket, true),
                     secrets: vec![ak.to_string(), sk.to_string()],
                     s3: Some(S3Config {
-                        endpoint: endpoint.to_string(),
                         region: s3_region.to_string(),
-                        bucket: bucket.to_string(),
-                        path_style: true,
+                        prefix: folder.to_string(),
                     }),
                     segment_bytes: Some(1024 * 1024),
                     poll_interval_ms: Some(50),
@@ -1607,13 +1705,16 @@ mod tests {
             "aegis-xdrive",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "aegis-xdrive");
         assert_eq!(config.secrets, vec!["AKIDEXAMPLE", "SECRETKEYEXAMPLE"]);
         let s3 = config.s3.as_ref().expect("s3 config must be present");
-        assert_eq!(s3.endpoint, "https://acc123.r2.cloudflarestorage.com");
-        assert_eq!(s3.bucket, "my-bucket");
+        assert!(config.endpoint.starts_with("https://"));
+        assert!(
+            config
+                .endpoint
+                .ends_with(".r2.cloudflarestorage.com/my-bucket")
+        );
         assert_eq!(s3.region, "auto");
-        assert!(s3.path_style);
+        assert_eq!(s3.prefix, "aegis-xdrive");
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.segment_bytes, Some(512 * 1024));
         assert_eq!(config.max_poll_interval_ms, Some(15000));
@@ -1652,10 +1753,9 @@ mod tests {
         );
         assert_eq!(config_url.service, XdriveService::S3);
         let s3 = config_url.s3.as_ref().expect("s3 config must be present");
-        assert_eq!(s3.endpoint, "https://r2.mycompany.com");
-        assert_eq!(s3.bucket, "my-bucket");
+        assert_eq!(config_url.endpoint, "https://r2.mycompany.com/my-bucket");
         assert_eq!(s3.region, "auto");
-        assert!(s3.path_style);
+        assert_eq!(s3.prefix, "aegis-xdrive");
         assert_eq!(config_url.segment_bytes, Some(524288));
         assert_eq!(config_url.concurrency, Some(16));
         assert_eq!(config_url.poll_interval_ms, Some(50));
@@ -1672,10 +1772,7 @@ mod tests {
             "my-sk",
             "aegis-xdrive",
         );
-        assert_eq!(
-            config_domain.s3.as_ref().unwrap().endpoint,
-            "https://r2.mycompany.com"
-        );
+        assert_eq!(config_domain.endpoint, "https://r2.mycompany.com/my-bucket");
         assert!(config_domain.validate().is_ok());
     }
 
@@ -1683,7 +1780,7 @@ mod tests {
     fn test_s3_validation_rejects_missing_s3_object() {
         let config = XdriveConfig {
             service: XdriveService::S3,
-            remote_folder: "data".to_string(),
+            endpoint: "https://s3.example.org/data".to_string(),
             secrets: vec!["ak".to_string(), "sk".to_string()],
             s3: None,
             segment_bytes: None,
@@ -1701,19 +1798,102 @@ mod tests {
     #[test]
     fn test_s3_validation_rejects_invalid_endpoint() {
         let mut config = XdriveConfig::new_cloudflare_r2("acc", "b", "ak", "sk", "folder");
-        if let Some(ref mut s3) = config.s3 {
-            s3.endpoint = "ftp://invalid.endpoint".to_string();
-        }
+        config.endpoint = "ftp://invalid.endpoint".to_string();
         assert!(config.validate().is_err());
     }
 
     #[test]
-    fn test_s3_validation_rejects_slash_in_bucket() {
-        let mut config = XdriveConfig::new_cloudflare_r2("acc", "b/invalid", "ak", "sk", "folder");
-        if let Some(ref mut s3) = config.s3 {
-            s3.bucket = "b/invalid".to_string();
+    fn test_s3_validation_rejects_bad_endpoint_and_prefix() {
+        // bucket 已并入 endpoint：带查询串/凭据/fragment/非法段一律拒绝（对齐上游 ValidateS3Config）
+        for bad in [
+            "https://s3.example.org/bucket?x=1",
+            "https://user:pw@s3.example.org/bucket",
+            "https://s3.example.org/bucket#frag",
+            "https://s3.example.org/a//b",
+            "https://s3.example.org//bucket",
+            "https://s3.example.org/",
+            "https://s3.example.org/bucket%00",
+            "s3.example.org/bucket",
+            "https://",
+        ] {
+            let mut config =
+                XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "aegis-xdrive");
+            config.endpoint = bad.to_string();
+            assert!(config.validate().is_err(), "应拒绝 endpoint: {bad}");
         }
+
+        // 空 bucket（bucket="/"）不能变成 host-only URL
+        let config = XdriveConfig::new_cloudflare_r2("acc", "/", "ak", "sk", "ok");
         assert!(config.validate().is_err());
+        // 尾斜杠（上游 TrimSuffix 一次后合法）仍接受
+        let mut config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "ok");
+        config.endpoint = "https://s3.example.org/bucket/".to_string();
+        assert!(config.validate().is_ok());
+
+        // 前缀（旧 remoteFolder）不合法同样拒绝
+        let mut config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "a//b");
+        config.s3.as_mut().unwrap().prefix = "a//b".to_string();
+        assert!(config.validate().is_err());
+        let mut config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "ok");
+        config.s3.as_mut().unwrap().prefix = "a//".to_string();
+        assert!(config.validate().is_err());
+        // 密钥里的控制字符（上游 ValidHeaderFieldValue 拒绝）
+        let config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk\nmore", "ok");
+        assert!(config.validate().is_err());
+        // region / AccessKeyID 规则
+        let mut config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "ak", "sk", "ok");
+        config.s3.as_mut().unwrap().region = "us/east".to_string();
+        assert!(config.validate().is_err());
+        let config = XdriveConfig::new_cloudflare_r2("acc", "bucket", "a/k", "sk", "ok");
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_s3_bucket_url_composition() {
+        assert_eq!(
+            s3_bucket_url("https://s3.us-east-1.amazonaws.com", "demo-bucket", true),
+            "https://s3.us-east-1.amazonaws.com/demo-bucket"
+        );
+        assert_eq!(
+            s3_bucket_url("s3.us-east-1.amazonaws.com/", "demo-bucket", false),
+            "https://demo-bucket.s3.us-east-1.amazonaws.com"
+        );
+        assert_eq!(
+            s3_bucket_url("http://localhost:9000", "demo-bucket", true),
+            "http://localhost:9000/demo-bucket"
+        );
+        // 大写 scheme 不能被再套一层 https://
+        assert_eq!(
+            s3_bucket_url("HTTPS://s3.example.org", "demo-bucket", true),
+            "HTTPS://s3.example.org/demo-bucket"
+        );
+        let mut config = XdriveConfig::new_cloudflare_r2("acc", "demo-bucket", "ak", "sk", "ok");
+        config.endpoint = s3_bucket_url("HTTPS://s3.example.org", "demo-bucket", true);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_s3_json_matches_upstream_schema() {
+        let config = XdriveConfig::new_cloudflare_r2("acc", "my-bucket", "ak", "sk", "ok");
+        let v = serde_json::to_value(&config).unwrap();
+        assert!(v["endpoint"].as_str().unwrap().ends_with("/my-bucket"));
+        assert!(v.get("remoteFolder").is_none());
+        assert_eq!(v["s3"]["region"], "auto");
+        assert_eq!(v["s3"]["prefix"], "ok");
+        assert!(v["s3"].get("endpoint").is_none());
+        assert!(v["s3"].get("bucket").is_none());
+        assert!(v["s3"].get("pathStyle").is_none());
+    }
+
+    #[test]
+    fn test_endpoint_accepts_legacy_remote_folder_alias() {
+        let v = serde_json::json!({
+            "service": "google-drive",
+            "remoteFolder": "legacy-folder",
+            "secrets": ["a", "b", "c"],
+        });
+        let config: XdriveConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(config.endpoint, "legacy-folder");
     }
 
     #[test]
@@ -1728,13 +1908,14 @@ mod tests {
         let input = "my-yandex-bucket\nYCAJEm4xxx\nYCPm89yyy\n";
         let config = XdriveConfig::parse_region_wizard_input("ru", input).unwrap();
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "aegis-xdrive");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "aegis-xdrive");
         assert_eq!(config.secrets, vec!["YCAJEm4xxx", "YCPm89yyy"]);
-        let s3 = config.s3.unwrap();
-        assert_eq!(s3.endpoint, "https://storage.yandexcloud.net");
+        let s3 = config.s3.as_ref().unwrap();
+        assert_eq!(
+            config.endpoint,
+            "https://storage.yandexcloud.net/my-yandex-bucket"
+        );
         assert_eq!(s3.region, "ru-central1");
-        assert_eq!(s3.bucket, "my-yandex-bucket");
-        assert!(s3.path_style);
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(300_000));
         assert_eq!(config.flush_interval_ms, Some(50));
@@ -1746,9 +1927,12 @@ mod tests {
     fn test_parse_ir_wizard_input() {
         let input = "arvan-bucket\nARVANAK\nARVANSK\ncustom-folder";
         let config = XdriveConfig::parse_region_wizard_input("ir", input).unwrap();
-        assert_eq!(config.remote_folder, "custom-folder");
-        let s3 = config.s3.unwrap();
-        assert_eq!(s3.endpoint, "https://s3.ir-thr-at1.arvanstorage.ir");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "custom-folder");
+        let s3 = config.s3.as_ref().unwrap();
+        assert_eq!(
+            config.endpoint,
+            "https://s3.ir-thr-at1.arvanstorage.ir/arvan-bucket"
+        );
         assert_eq!(s3.region, "ir-thr-at1");
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(300_000));
@@ -1761,10 +1945,14 @@ mod tests {
     fn test_parse_cn_wizard_input() {
         let input = "a1b2c3d4e5f6\nr2-bucket\nR2AK\nR2SK\n";
         let config = XdriveConfig::parse_region_wizard_input("cn", input).unwrap();
-        let s3 = config.s3.unwrap();
-        assert_eq!(s3.endpoint, "https://a1b2c3d4e5f6.r2.cloudflarestorage.com");
+        let s3 = config.s3.as_ref().unwrap();
+        assert!(
+            config
+                .endpoint
+                .ends_with(".r2.cloudflarestorage.com/r2-bucket")
+        );
         assert_eq!(s3.region, "auto");
-        assert_eq!(s3.bucket, "r2-bucket");
+        assert_eq!(s3.prefix, "aegis-xdrive");
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(15000));
         assert_eq!(config.flush_interval_ms, Some(30));
@@ -1776,10 +1964,10 @@ mod tests {
     fn test_parse_custom_wizard_input() {
         let input = "https://my-s3.example.com\nus-west-1\nmy-b\nMYAK\nMYSK\n";
         let config = XdriveConfig::parse_region_wizard_input("custom", input).unwrap();
-        let s3 = config.s3.unwrap();
-        assert_eq!(s3.endpoint, "https://my-s3.example.com");
+        let s3 = config.s3.as_ref().unwrap();
+        assert_eq!(config.endpoint, "https://my-s3.example.com/my-b");
         assert_eq!(s3.region, "us-west-1");
-        assert_eq!(s3.bucket, "my-b");
+        assert_eq!(s3.prefix, "aegis-xdrive");
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(2000));
         assert_eq!(config.flush_interval_ms, Some(50));
@@ -1882,7 +2070,7 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         );
 
         assert_eq!(config.service, XdriveService::GoogleDrive);
-        assert_eq!(config.remote_folder, "1AbCdEfGhIjKlMnOpQrStUvWxYz");
+        assert_eq!(config.endpoint, "1AbCdEfGhIjKlMnOpQrStUvWxYz");
         assert_eq!(
             config.secrets,
             vec![
@@ -1913,7 +2101,7 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         config2.secrets[1] = "".to_string();
         assert!(config2.validate().is_err());
 
-        // remote_folder 为空
+        // endpoint 为空
         let config3 = XdriveConfig::new_google_drive("cid", "secret", "refresh", "   ");
         assert!(config3.validate().is_err());
     }
@@ -1923,7 +2111,7 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         let config = XdriveConfig::new_onedrive("refresh-token-xyz", "/xray_tunnel");
 
         assert_eq!(config.service, XdriveService::OneDrive);
-        assert_eq!(config.remote_folder, "xray_tunnel");
+        assert_eq!(config.endpoint, "xray_tunnel");
         assert_eq!(
             config.secrets,
             vec![
@@ -1953,7 +2141,7 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         );
 
         assert_eq!(config.service, XdriveService::OneDrive);
-        assert_eq!(config.remote_folder, "xray_tunnel");
+        assert_eq!(config.endpoint, "xray_tunnel");
         assert_eq!(
             config.secrets,
             vec![
@@ -2063,7 +2251,7 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         config2.secrets[0] = "".to_string();
         assert!(config2.validate().is_err());
 
-        // remote_folder 为空拒绝
+        // endpoint 为空拒绝
         let config3 = XdriveConfig::new_onedrive("refresh", "   ");
         assert!(config3.validate().is_err());
 
@@ -2073,10 +2261,8 @@ https://a5be0a9d14aa44e51692d81782d83fe6.r2.cloudflarestorage.com
         // 配置了 S3 对象拒绝
         let mut config5 = XdriveConfig::new_onedrive("refresh", "/tunnel");
         config5.s3 = Some(S3Config {
-            endpoint: "https://example.com".to_string(),
             region: "auto".to_string(),
-            bucket: "bucket".to_string(),
-            path_style: true,
+            prefix: "bucket".to_string(),
         });
         assert!(config5.validate().is_err());
     }
@@ -2135,7 +2321,7 @@ FOLDER_ID = folder_abc_123
             "aegis-xdrive",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "aegis-xdrive");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "aegis-xdrive");
         assert_eq!(
             config.secrets,
             vec![
@@ -2144,10 +2330,11 @@ FOLDER_ID = folder_abc_123
             ]
         );
         let s3 = config.s3.as_ref().expect("s3 config must be present");
-        assert_eq!(s3.endpoint, "https://s3.ap-northeast-1.amazonaws.com");
+        assert_eq!(
+            config.endpoint,
+            "https://my-aws-bucket.s3.ap-northeast-1.amazonaws.com"
+        );
         assert_eq!(s3.region, "ap-northeast-1");
-        assert_eq!(s3.bucket, "my-aws-bucket");
-        assert!(!s3.path_style);
         assert_eq!(config.segment_bytes, Some(1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(60_000));
@@ -2222,16 +2409,14 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
             "xray-folder",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "xray-folder");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "xray-folder");
         assert_eq!(config.secrets, vec!["my_access_key", "my_secret_key"]);
         let s3 = config.s3.as_ref().expect("s3 config must be set");
         assert_eq!(
-            s3.endpoint,
-            "https://ax1234567890.compat.objectstorage.ap-chuncheon-1.oraclecloud.com"
+            config.endpoint,
+            "https://ax1234567890.compat.objectstorage.ap-chuncheon-1.oraclecloud.com/my-oracle-bucket"
         );
         assert_eq!(s3.region, "ap-chuncheon-1");
-        assert_eq!(s3.bucket, "my-oracle-bucket");
-        assert!(s3.path_style);
         assert_eq!(config.segment_bytes, Some(1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(300_000));
@@ -2253,7 +2438,7 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
             "custom-folder",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "custom-folder");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "custom-folder");
         assert_eq!(config.segment_bytes, Some(1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(2000));
@@ -2273,7 +2458,7 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
             "b2-folder",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "b2-folder");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "b2-folder");
         assert_eq!(
             config.secrets,
             vec![
@@ -2281,11 +2466,12 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
                 "K004abcdef1234567890abcdef12345"
             ]
         );
-        let s3 = config.s3.expect("s3 config must be set");
-        assert_eq!(s3.endpoint, "https://s3.us-west-004.backblazeb2.com");
+        let s3 = config.s3.as_ref().expect("s3 config must be set");
+        assert_eq!(
+            config.endpoint,
+            "https://my-b2-bucket.s3.us-west-004.backblazeb2.com"
+        );
         assert_eq!(s3.region, "us-west-004");
-        assert_eq!(s3.bucket, "my-b2-bucket");
-        assert!(!s3.path_style);
         assert_eq!(config.segment_bytes, Some(512 * 1024));
         assert_eq!(config.poll_interval_ms, Some(500));
         assert_eq!(config.max_poll_interval_ms, Some(3000));
@@ -2302,14 +2488,13 @@ admin,AKIAI44QH8DHBEXAMPLE,je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"#;
             "K004abcdef1234567890abcdef12345",
             "b2-folder",
         );
-        let s3 = config.s3.expect("s3 config must be set");
-        assert_eq!(s3.endpoint, "https://s3.ca-east-006.backblazeb2.com");
-        assert_eq!(s3.region, "ca-east-006");
-        assert_eq!(s3.bucket, "mytest1vIvHY");
-        assert!(
-            s3.path_style,
-            "Bucket with uppercase letters must automatically fallback to path_style = true"
+        let s3 = config.s3.as_ref().expect("s3 config must be set");
+        // 大写桶名不能虚拟主机寻址：自动退回路径寻址，bucket 落在 endpoint 路径上
+        assert_eq!(
+            config.endpoint,
+            "https://s3.ca-east-006.backblazeb2.com/mytest1vIvHY"
         );
+        assert_eq!(s3.region, "ca-east-006");
     }
 
     #[test]
@@ -2413,13 +2598,12 @@ bucket=my-backup-bucket
             "filebase-folder",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "filebase-folder");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "filebase-folder");
         assert_eq!(config.secrets, vec!["fb_access_key", "fb_secret_key"]);
         let s3 = config.s3.as_ref().expect("s3 config must be set");
-        assert_eq!(s3.endpoint, FILEBASE_S3_ENDPOINT);
+        assert!(config.endpoint.starts_with(FILEBASE_S3_ENDPOINT));
+        assert!(config.endpoint.ends_with("/my-filebase-bucket"));
         assert_eq!(s3.region, "auto");
-        assert_eq!(s3.bucket, "my-filebase-bucket");
-        assert!(s3.path_style);
         assert_eq!(config.segment_bytes, Some(4 * 1024 * 1024));
         assert_eq!(config.poll_interval_ms, Some(50));
         assert_eq!(config.max_poll_interval_ms, Some(60_000));
@@ -2438,13 +2622,12 @@ bucket=my-backup-bucket
             "ibm-folder",
         );
         assert_eq!(config.service, XdriveService::S3);
-        assert_eq!(config.remote_folder, "ibm-folder");
+        assert_eq!(config.s3.as_ref().unwrap().prefix, "ibm-folder");
         assert_eq!(config.secrets, vec!["ibm_access_key", "ibm_secret_key"]);
         let s3 = config.s3.as_ref().expect("s3 config must be set");
-        assert_eq!(s3.endpoint, IBM_COS_S3_ENDPOINT);
+        assert!(config.endpoint.starts_with(IBM_COS_S3_ENDPOINT));
+        assert!(config.endpoint.ends_with("/my-ibm-bucket"));
         assert_eq!(s3.region, "ap");
-        assert_eq!(s3.bucket, "my-ibm-bucket");
-        assert!(s3.path_style);
         assert!(config.validate().is_ok());
     }
 }

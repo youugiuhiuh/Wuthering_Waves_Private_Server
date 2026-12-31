@@ -1185,19 +1185,34 @@ impl ConfigManager {
             .remove(b'.')
             .remove(b'~');
 
-        let encoded_folder = utf8_percent_encode(&xdrive.remote_folder, URI_UNRESERVED).to_string();
+        let encoded_endpoint = utf8_percent_encode(&xdrive.endpoint, URI_UNRESERVED).to_string();
         let encoded_encryption = utf8_percent_encode(encryption_key, URI_UNRESERVED).to_string();
 
         let mut link = if xdrive.service == crate::core::xray::xdrive::XdriveService::GoogleDrive {
             format!(
                 "vless://{}@www.google.com:443?type=xdrive&service=google-drive&remoteFolder={}&encryption={}&security=tls&sni=www.google.com&alpn=h2&mux=true",
-                uuid, encoded_folder, encoded_encryption
+                uuid, encoded_endpoint, encoded_encryption
             )
         } else if xdrive.service == crate::core::xray::xdrive::XdriveService::OneDrive {
             format!(
                 "vless://{}@graph.microsoft.com:443?type=xdrive&service=onedrive&remoteFolder={}&encryption={}&security=tls&sni=graph.microsoft.com&alpn=h2&mux=true",
-                uuid, encoded_folder, encoded_encryption
+                uuid, encoded_endpoint, encoded_encryption
             )
+        } else if xdrive.service == crate::core::xray::xdrive::XdriveService::S3 {
+            // 新 schema：endpoint 就是 bucket URL，folder 走 s3.prefix（旧 remoteFolder 已不是文件夹）
+            let mut link = format!(
+                "vless://{}@127.0.0.1:{}?type=xdrive&service=s3&endpoint={}&encryption={}&mux=true",
+                uuid, port, encoded_endpoint, encoded_encryption
+            );
+            if let Some(ref s3) = xdrive.s3 {
+                let encoded_prefix = utf8_percent_encode(&s3.prefix, URI_UNRESERVED).to_string();
+                let encoded_region = utf8_percent_encode(&s3.region, URI_UNRESERVED).to_string();
+                link.push_str(&format!(
+                    "&region={}&prefix={}",
+                    encoded_region, encoded_prefix
+                ));
+            }
+            link
         } else {
             let service_str = match xdrive.service {
                 crate::core::xray::xdrive::XdriveService::S3 => "s3",
@@ -1207,23 +1222,10 @@ impl ConfigManager {
                 crate::core::xray::xdrive::XdriveService::Template => "template",
             };
 
-            let mut link = format!(
+            format!(
                 "vless://{}@127.0.0.1:{}?type=xdrive&service={}&remoteFolder={}&encryption={}&mux=true",
-                uuid, port, service_str, encoded_folder, encoded_encryption
-            );
-
-            if let Some(ref s3) = xdrive.s3 {
-                let encoded_endpoint =
-                    utf8_percent_encode(&s3.endpoint, URI_UNRESERVED).to_string();
-                let encoded_bucket = utf8_percent_encode(&s3.bucket, URI_UNRESERVED).to_string();
-                let encoded_region = utf8_percent_encode(&s3.region, URI_UNRESERVED).to_string();
-                link.push_str(&format!(
-                    "&endpoint={}&bucket={}&region={}&pathStyle={}",
-                    encoded_endpoint, encoded_bucket, encoded_region, s3.path_style
-                ));
-            }
-
-            link
+                uuid, port, service_str, encoded_endpoint, encoded_encryption
+            )
         };
 
         if !xdrive.secrets.is_empty() {
@@ -2072,8 +2074,13 @@ mod tests {
         assert_eq!(inbound["streamSettings"]["network"], "xdrive");
         let xdrive_settings = &inbound["streamSettings"]["xdriveSettings"];
         assert_eq!(xdrive_settings["service"], "s3");
-        assert_eq!(xdrive_settings["remoteFolder"], "aegis-xdrive");
-        assert_eq!(xdrive_settings["s3"]["bucket"], "test-bucket");
+        assert_eq!(
+            xdrive_settings["endpoint"],
+            "https://test-acc.r2.cloudflarestorage.com/test-bucket"
+        );
+        assert_eq!(xdrive_settings["s3"]["prefix"], "aegis-xdrive");
+        assert_eq!(xdrive_settings["s3"]["region"], "auto");
+        assert!(xdrive_settings["s3"].get("bucket").is_none());
     }
 
     #[test]
@@ -2098,11 +2105,18 @@ mod tests {
         assert!(link.starts_with("vless://test-uuid-xdrive@127.0.0.1:10086?"));
         assert!(link.contains("type=xdrive"));
         assert!(link.contains("service=s3"));
-        assert!(link.contains("remoteFolder=aegis-xdrive"));
+        assert!(
+            link.contains(
+                "endpoint=https%3A%2F%2Ftest-acc-id.r2.cloudflarestorage.com%2Ftest-bucket"
+            )
+        );
         assert!(link.contains("encryption=x25519-secret-key"));
         assert!(link.contains("mux=true"));
-        assert!(link.contains("bucket=test-bucket"));
-        assert!(link.contains("pathStyle=true"));
+        assert!(link.contains("region=auto"));
+        assert!(link.contains("prefix=aegis-xdrive"));
+        assert!(!link.contains("remoteFolder="));
+        assert!(!link.contains("bucket="));
+        assert!(!link.contains("pathStyle="));
         assert!(link.contains("secrets=ak%2Csk") || link.contains("secrets=ak,sk"));
         assert!(link.ends_with("#admin%40aegis"));
     }
@@ -2296,7 +2310,7 @@ mod tests {
             xdrive_settings["service"], "template",
             "OneDrive 必须转换为 Xray template 服务"
         );
-        assert_eq!(xdrive_settings["remoteFolder"], "xray_tunnel");
+        assert_eq!(xdrive_settings["endpoint"], "xray_tunnel");
         assert_eq!(
             xdrive_settings["secrets"],
             json!(["test-client-id", "test-client-secret", "test-refresh-token"])
