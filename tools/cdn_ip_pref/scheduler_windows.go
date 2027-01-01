@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -127,6 +128,7 @@ func platformSchedulerStatus(configPath string) SchedulerStatus {
 		var m scheduleMarker
 		if json.Unmarshal(raw, &m) == nil {
 			st.TaskIntervalHours = m.IntervalHours
+			st.MarkerVersion = m.Version
 		}
 	}
 	if _, err := os.Stat(st.ProtectedExe); err == nil {
@@ -200,13 +202,14 @@ func copyProtectedExeWindows(src string) error {
 }
 
 func writeMarker(interval float64, configPath string) error {
-	b, _ := json.MarshalIndent(scheduleMarker{IntervalHours: interval, ConfigPath: configPath}, "", "  ")
+	b, _ := json.MarshalIndent(scheduleMarker{Version: schedulerMarkerVersion, IntervalHours: interval, ConfigPath: configPath}, "", "  ")
 	return os.WriteFile(markerPath(), b, 0o644)
 }
 
 func taskXML(exe, configPath string, intervalHours float64, user string) string {
 	minutes := intervalMinutes(intervalHours)
 	interval := fmt.Sprintf("PT%dM", minutes)
+	startBoundary := time.Now().Add(time.Minute).Format("2006-01-02T15:04:05")
 	taskUser := html.EscapeString(user)
 	taskExe := html.EscapeString(exe)
 	taskArgs := html.EscapeString(fmt.Sprintf(`--scheduled-apply --config "%s"`, configPath))
@@ -218,13 +221,17 @@ func taskXML(exe, configPath string, intervalHours float64, user string) string 
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>%s</UserId>
+      <Delay>PT15S</Delay>
+    </LogonTrigger>
+    <TimeTrigger>
+      <StartBoundary>%s</StartBoundary>
+      <Enabled>true</Enabled>
       <Repetition>
         <Interval>%s</Interval>
         <StopAtDurationEnd>false</StopAtDurationEnd>
       </Repetition>
-      <UserId>%s</UserId>
-      <Delay>PT15S</Delay>
-    </LogonTrigger>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -255,7 +262,7 @@ func taskXML(exe, configPath string, intervalHours float64, user string) string 
     </Exec>
   </Actions>
 </Task>
-`, interval, taskUser, taskUser, taskExe, taskArgs)
+`, taskUser, startBoundary, interval, taskUser, taskExe, taskArgs)
 }
 
 func writeTaskUTF16(path, content string) error {

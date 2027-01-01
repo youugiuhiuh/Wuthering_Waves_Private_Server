@@ -138,7 +138,7 @@ func copyProtectedExeLinux(src string) error {
 }
 
 func writeMarkerLinux(interval float64, configPath string) error {
-	b, _ := json.MarshalIndent(scheduleMarker{IntervalHours: interval, ConfigPath: configPath}, "", "  ")
+	b, _ := json.MarshalIndent(scheduleMarker{Version: schedulerMarkerVersion, IntervalHours: interval, ConfigPath: configPath}, "", "  ")
 	if err := os.WriteFile(linuxMarkerPath, b, 0o644); err != nil {
 		return err
 	}
@@ -237,6 +237,7 @@ func platformSchedulerStatus(configPath string) SchedulerStatus {
 		var m scheduleMarker
 		if json.Unmarshal(raw, &m) == nil {
 			st.TaskIntervalHours = m.IntervalHours
+			st.MarkerVersion = m.Version
 		}
 	}
 	if _, err := os.Stat(linuxTimerPath); err == nil {

@@ -20,9 +20,12 @@ type schedulerRequest struct {
 }
 
 type scheduleMarker struct {
+	Version       int     `json:"version"`
 	IntervalHours float64 `json:"interval_hours"`
 	ConfigPath    string  `json:"config_path"`
 }
+
+const schedulerMarkerVersion = 2
 
 type SchedulerStatus struct {
 	Platform             string  `json:"platform"`
@@ -32,6 +35,7 @@ type SchedulerStatus struct {
 	TaskSupported        bool    `json:"taskSupported"`
 	TaskInstalled        bool    `json:"taskInstalled"`
 	TaskIntervalHours    float64 `json:"taskIntervalHours"`
+	MarkerVersion        int     `json:"markerVersion"`
 	TaskState            string  `json:"taskState"`
 	NextRunAt            string  `json:"nextRunAt"`
 	TaskLastRunAt        string  `json:"taskLastRunAt"`
@@ -90,7 +94,7 @@ func (a *AppService) SyncSchedule() error {
 		}
 		return nil
 	}
-	if !st.TaskInstalled || math.Abs(st.TaskIntervalHours-cfg.AutoIntervalHours) > 1e-9 {
+	if !st.TaskInstalled || st.MarkerVersion != schedulerMarkerVersion || math.Abs(st.TaskIntervalHours-cfg.AutoIntervalHours) > 1e-9 {
 		exe, err := os.Executable()
 		if err != nil {
 			return err
