@@ -3,117 +3,140 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b141c" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#eef3f5" media="(prefers-color-scheme: light)" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/style.css" />
   <title>CDN IP Pref</title>
 </head>
 <body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
   <header class="topbar">
     <div class="brand">
-      <img class="logo" src="/icon.png" alt="" />
-      <div>
+      <img class="logo" src="/icon.png" width="36" height="36" alt="" />
+      <div class="brand-copy">
         <h1>CDN IP Pref</h1>
-        <p class="sub">Cloudflare 边缘 IP 优选 → 系统 hosts</p>
+        <p class="sub">Cloudflare 边缘 IP 优选 · 写入系统 hosts</p>
       </div>
     </div>
     <div class="top-right">
-      <span class="pill" id="status">加载中…</span>
+      <span class="pill" id="status" role="status" aria-live="polite">加载中…</span>
       <span class="version" id="version">v0.1.0</span>
     </div>
   </header>
 
   <div class="shell">
-    <aside class="sidebar">
-      <section class="card">
-        <h2>状态</h2>
-        <div class="kv"><span>出站接口</span><code id="outbound">检测中…</code></div>
-        <div class="kv"><span>配置文件</span><code id="configPath"></code></div>
-        <div class="kv"><span>hosts</span><code id="hostsPath"></code></div>
-        <div class="kv"><span>备份</span><code id="backupPath"></code></div>
+    <aside class="sidebar" aria-label="运行状态与操作">
+      <section class="panel status-panel" aria-labelledby="status-title">
+        <div class="panel-head">
+          <h2 id="status-title">运行环境</h2>
+        </div>
+        <dl class="facts">
+          <div class="fact fact-primary">
+            <dt>出站接口</dt>
+            <dd><code id="outbound">检测中…</code></dd>
+          </div>
+          <div class="fact">
+            <dt>配置文件</dt>
+            <dd><code id="configPath"></code></dd>
+          </div>
+          <div class="fact">
+            <dt>hosts</dt>
+            <dd><code id="hostsPath"></code></dd>
+          </div>
+          <div class="fact">
+            <dt>备份</dt>
+            <dd><code id="backupPath"></code></dd>
+          </div>
+        </dl>
       </section>
 
-      <section class="card progress-card">
+      <section class="panel progress-panel" aria-labelledby="progress-title">
         <div class="progress-head">
-          <span id="progressStage">就绪</span>
+          <h2 id="progress-title">当前任务</h2>
           <strong id="progressPct">0%</strong>
         </div>
-        <div class="bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
-        <div class="progress-msg" id="progressMsg">等待运行</div>
+        <div class="progress-stage" id="progressStage">就绪</div>
+        <div class="bar" id="progressBar" role="progressbar" aria-labelledby="progress-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="fill" id="progressFill"></div>
+        </div>
+        <div class="progress-msg" id="progressMsg" aria-live="polite">等待运行</div>
       </section>
 
-      <section class="card">
-        <h2>操作</h2>
-        <div class="stack">
-          <button id="dryRun">仅测速（不写 hosts）</button>
-          <button id="apply" class="primary">立即优选并写入</button>
-          <button id="rollback" class="danger">回滚上次备份</button>
-          <button id="refresh" class="ghost">刷新状态</button>
+      <section class="panel actions-panel" aria-label="操作">
+        <button id="apply" class="primary" type="button">立即优选并写入</button>
+        <button id="dryRun" type="button">仅测速（不写 hosts）</button>
+        <div class="actions-row">
+          <button id="rollback" class="danger" type="button">回滚上次备份</button>
+          <button id="refresh" class="ghost" type="button">刷新状态</button>
         </div>
       </section>
     </aside>
 
-    <main class="content">
-      <div class="banner error hidden" id="configError"></div>
+    <main class="content" id="main" tabindex="-1">
+      <div class="banner error hidden" id="configError" role="alert"></div>
 
-      <section class="card">
-        <div class="card-head">
+      <section class="panel config-panel" aria-labelledby="config-title">
+        <div class="panel-head panel-head-action">
           <div>
-            <h2>配置</h2>
+            <h2 id="config-title">配置</h2>
             <p class="hint">域名必须已走 Cloudflare 橙云（Proxied）</p>
           </div>
           <div class="save-row">
-            <span class="hint" id="savedMsg"></span>
-            <button id="save" class="primary">保存配置</button>
+            <span class="hint save-msg" id="savedMsg" role="status" aria-live="polite"></span>
+            <button id="save" class="primary" type="button">保存配置</button>
           </div>
         </div>
 
-        <label class="field wide">域名（每行一个）
-          <textarea id="domains" rows="4" spellcheck="false" placeholder="your.domain.example"></textarea>
+        <label class="field wide" for="domains">域名（每行一个）
+          <textarea id="domains" name="domains" rows="4" spellcheck="false" autocomplete="off" placeholder="your.domain.example"></textarea>
         </label>
 
         <div class="group-title">基本</div>
-        <div class="grid cols-4">
-          <label>端口<input id="port" type="number" /></label>
-          <label>并发线程<input id="max_workers" type="number" /></label>
-          <label>候选数<input id="max_candidates" type="number" /></label>
-          <label>探测次数<input id="attempts" type="number" /></label>
-          <label>指定出站网卡<input id="outbound_interface" type="text" placeholder="留空自动探测" /></label>
-          <label class="check"><input id="download_test" type="checkbox" /> 启用吞吐测速</label>
-          <label class="check"><input id="require_direct" type="checkbox" /> 强制直连（失败即中止）</label>
+        <div class="field-grid cols-4">
+          <label>端口<input id="port" name="port" type="number" /></label>
+          <label>并发线程<input id="max_workers" name="max_workers" type="number" /></label>
+          <label>候选数<input id="max_candidates" name="max_candidates" type="number" /></label>
+          <label>探测次数<input id="attempts" name="attempts" type="number" /></label>
+          <label class="span-2">指定出站网卡<input id="outbound_interface" name="outbound_interface" type="text" autocomplete="off" placeholder="留空自动探测" /></label>
+          <label class="check"><input id="download_test" name="download_test" type="checkbox" /> 启用吞吐测速</label>
+          <label class="check"><input id="require_direct" name="require_direct" type="checkbox" /> 强制直连（失败即中止）</label>
         </div>
 
         <div class="group-title">筛选与测速</div>
-        <div class="grid cols-4">
-          <label>延迟上限 ms（9999=不限制）<input id="max_latency_ms" type="number" step="10" /></label>
-          <label>丢包上限 (0-1)<input id="max_loss" type="number" step="0.01" /></label>
-          <label>吞吐候选数<input id="throughput_top" type="number" /></label>
-          <label>每域名候选数<input id="candidates_per_domain" type="number" /></label>
-          <label>初测字节<input id="download_bytes" type="number" /></label>
-          <label>决赛字节<input id="final_bytes" type="number" /></label>
-          <label>决赛轮数<input id="final_rounds" type="number" /></label>
+        <div class="field-grid cols-4">
+          <label>延迟上限 ms（9999=不限制）<input id="max_latency_ms" name="max_latency_ms" type="number" step="10" /></label>
+          <label>丢包上限 (0–1)<input id="max_loss" name="max_loss" type="number" step="0.01" /></label>
+          <label>吞吐候选数<input id="throughput_top" name="throughput_top" type="number" /></label>
+          <label>每域名候选数<input id="candidates_per_domain" name="candidates_per_domain" type="number" /></label>
+          <label>初测字节<input id="download_bytes" name="download_bytes" type="number" /></label>
+          <label>决赛字节<input id="final_bytes" name="final_bytes" type="number" /></label>
+          <label>决赛轮数<input id="final_rounds" name="final_rounds" type="number" /></label>
         </div>
 
         <div class="group-title">切换与自动更新</div>
-        <div class="grid cols-4">
-          <label>改善 %<input id="min_improvement_pct" type="number" step="1" /></label>
-          <label>改善 ms<input id="min_improvement_ms" type="number" step="1" /></label>
-          <label>自动更新（小时，0=关闭）<input id="auto_interval_hours" type="number" step="0.5" /></label>
+        <div class="field-grid cols-4">
+          <label>改善 %<input id="min_improvement_pct" name="min_improvement_pct" type="number" step="1" /></label>
+          <label>改善 ms<input id="min_improvement_ms" name="min_improvement_ms" type="number" step="1" /></label>
+          <label>自动更新（小时，0=关闭）<input id="auto_interval_hours" name="auto_interval_hours" type="number" step="0.5" /></label>
         </div>
 
         <details>
           <summary>高级：Cloudflare IPv4 段（每行一个 CIDR，默认官方 15 段）</summary>
-          <textarea id="ip_ranges" rows="6" spellcheck="false"></textarea>
+          <label class="sr-only" for="ip_ranges">Cloudflare IPv4 CIDR 列表</label>
+          <textarea id="ip_ranges" name="ip_ranges" rows="6" spellcheck="false" autocomplete="off"></textarea>
         </details>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>本次结果</h2>
+      <section class="panel results-panel" aria-labelledby="results-title">
+        <div class="panel-head">
+          <h2 id="results-title">本次结果</h2>
         </div>
         <div class="table-wrap">
           <table id="decisionTable">
             <thead>
-              <tr><th>域名</th><th>动作</th><th>候选 IP</th><th>基线</th><th>候选 TTFB</th><th>备注</th></tr>
+              <tr><th scope="col">域名</th><th scope="col">动作</th><th scope="col">候选 IP</th><th scope="col">基线</th><th scope="col">候选 TTFB</th><th scope="col">备注</th></tr>
             </thead>
             <tbody id="decisionBody"><tr><td colspan="6" class="empty">尚未运行</td></tr></tbody>
           </table>
@@ -122,11 +145,11 @@
         <pre id="report" class="output hidden"></pre>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>日志 <span class="hint" id="logPath"></span></h2>
+      <section class="panel log-panel" aria-labelledby="log-title">
+        <div class="panel-head">
+          <h2 id="log-title">日志 <span class="hint" id="logPath"></span></h2>
         </div>
-        <pre id="log" class="output log">暂无日志</pre>
+        <pre id="log" class="output log" aria-live="polite">暂无日志</pre>
       </section>
     </main>
   </div>

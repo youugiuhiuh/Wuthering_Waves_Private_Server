@@ -58,6 +58,8 @@ function renderProgress(p: ProgressData) {
   $("progressMsg").textContent = p.message || "";
   $("progressFill").style.width = `${pct}%`;
   const bar = $("progressBar");
+  bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+  bar.setAttribute("aria-valuetext", `${stage} ${Math.round(pct)}%`);
   bar.classList.toggle("error", stage === "失败");
   bar.classList.toggle("done", stage === "完成" || stage === "回滚" || (pct >= 100 && stage !== "失败"));
 }
