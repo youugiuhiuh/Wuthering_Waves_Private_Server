@@ -248,6 +248,69 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # ---- 阶段 1b：cdn_ip_pref 桌面工具（独立 job）----
+  # 刻意与 build 分开：它要 node/npm + wails3 + GTK4/WebKitGTK，而 aegis/installer
+  # 不要；混在同一个 job 里任一方出问题都会把对方带崩
+  # （实测 run 53104894602：go test 排在 wails3 build 之前，干净检出没有
+  #   frontend/dist，//go:embed all:frontend/dist 直接报错，连带 aegis/installer 全挂）。
+  # publish 的条件仍只看 build —— 本 job 失败只会让桌面工具资产缺席。
+  # Forgejo 侧不传 artifact（同 build job），publish 的回退重建会就地重产。
+  build-cdn-ip-pref:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    if: "!contains(github.event.head_commit.message, '[skip ci]') && !contains(github.event.head_commit.message, 'chore(deps)')"
+    steps:
+      - name: Checkout Source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN || secrets.FORGEJO_TOKEN || secrets.GITEA_TOKEN }}
+        run: |
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}.git"
+          git config --local http.extraheader "Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git fetch -q --prune --no-tags origin "$GITHUB_SHA"
+          git checkout -q --force "$GITHUB_SHA"
+          git fetch -q --prune --tags origin || true
+          git config --local http.extraheader ""
+
+      # mise 是唯一工具来源（mise.toml: go / node / go:wailsapp/wails/v3/cmd/wails3）。
+      - name: Setup mise
+        run: |
+          curl -fsSL https://mise.run | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/mise" install --yes
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+          eval "$("$HOME/.local/bin/mise" activate bash)"
+          echo "--- 工具链自检 ---"
+          for t in go node npm wails3; do
+            command -v "$t" >/dev/null || { echo "::error::mise 未提供 $t"; exit 1; }
+            echo "  ✅ $t: $(command -v "$t")"
+          done
+          wails3 version
+
+      # GTK4/WebKitGTK 开发库（CGO 桌面构建必需）；脚本幂等，无 apt 时只警告。
+      - name: Install System Build Dependencies
+        run: scripts/ensure-build-deps.sh
+
+      - name: Build cdn_ip_pref ${{ matrix.arch }}
+        run: scripts/build-cdn-ip-pref.sh ${{ matrix.arch }}
+
+      # Forgejo 不支持 artifact（见 build job 里同名注释），故只在 GitHub 上传。
+      - name: Upload cdn_ip_pref Artifacts
+        if: "!contains(github.server_url, '/') || contains(github.server_url, 'github.com')"
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-cdn-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
   # ---- 阶段 2：发布 ----
   # 做两件有副作用的事：推 tag、建 release。
   #
@@ -260,10 +323,10 @@ jobs:
   # 若将来本仓库退化为镜像站、需要重新禁用发布，改回判断即可：
   #   if: needs.build.result == 'success' && vars.PUBLISH_ENABLED == 'true'
   publish:
-    needs: build
+    needs: [build, build-cdn-ip-pref]
     runs-on: ubuntu-latest
     # 仅剩「上游构建成功」这一必要条件。
-    if: needs.build.result == 'success'
+    if: "!cancelled() && needs.build.result == 'success'"
     steps:
       - name: Checkout Source
         env:
@@ -297,6 +360,16 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # cdn_ip_pref 两个矩阵腿各传一份 dist-cdn-<arch>；Forgejo 上同样恒被跳过。
+      - name: Download cdn_ip_pref Artifacts
+        if: "contains(github.server_url, 'github.com')"
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-cdn-*
+          merge-multiple: true
+          path: dist
+
       # 若 artifact 后端不可用（Forgejo 无 upload/download-artifact），
       # 回退为就地重建产物。保证 publish 不因缺 artifact 而空手发布。
       - name: Ensure Dist Artifacts Present
@@ -313,6 +386,8 @@ jobs:
             CGO_ENABLED=0 GOBIN="$(dirname "$(command -v go)")" go install "mvdan.cc/garble@v0.17.0"
             # 不带参数 -> 交叉模式同时构出两个架构。
             scripts/build-release-artifacts.sh
+            # 桌面工具只能产本机架构（arm64 需原生 GTK4/WebKitGTK），失败只警告。
+            scripts/build-cdn-ip-pref.sh || echo "::warning::cdn_ip_pref 回退重建失败，跳过其资产"
           fi
           ls -lh dist/
 
