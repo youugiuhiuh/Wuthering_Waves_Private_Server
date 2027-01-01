@@ -43,7 +43,7 @@ chrono-tz = "0.10.4"
 prost = "0.14.6"
 thiserror = "2.0.28"
 tempfile = "3.27"
-async-trait = "0.1.95"
+async-trait = "0.1.96"
 matrix-sdk = { version = "0.21.0", default-features = false, features = [
     "bundled-sqlite",
     "e2e-encryption",
