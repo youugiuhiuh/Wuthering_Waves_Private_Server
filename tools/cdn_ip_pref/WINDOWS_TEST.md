@@ -99,8 +99,8 @@
     ```
     原有内容保留、行尾/BOM 不破坏；`%APPDATA%\cdn-ip-pref\hosts.backup` 生成；`ipconfig /flushdns` 已执行（可用 `ipconfig /displaydns` 或立即解析验证）。
   > 实测（用户手动通过 UAC 提权）：UAC 批准后正常完成，日志 `[2027-01-01 10:35:09] cdn-ip-pref applied: 3 hosts entries (222872 ms)`；hosts 末尾生成 3 条受管区块，原 hosts 前缀逐字节等于 `hosts.backup`（857 bytes，CRLF 保留、无 BOM 破坏）；`hosts.backup` 已生成；无 `.hosts-elevate-*` 残留；`Resolve-DnsName` 立即解析到优选 IP（flushdns 生效）。
-- [ ] 点 UAC「否」/取消：GUI 显示取消/失败错误，hosts 不变、备份不被覆盖、进度条红色失败态。
-  > 未测（真实 UAC 安全桌面需人工点击）。
+- [x] 点 UAC「否」/取消：GUI 显示取消/失败错误，hosts 不变、备份不被覆盖、进度条红色失败态。
+  > 实测（用户手动取消 UAC）：顶部与进度区显示 `上次失败: UAC elevation failed or cancelled: The operation was canceled by the user.`，进度条红色 100% 失败态，未卡在 98%；日志 `[2027-01-01 10:45:49] FAILED: UAC elevation failed or cancelled: The operation was canceled by the user.`；hosts 与 hosts.backup 的修改时间仍为 10:35:09（未被修改），且无 `.hosts-elevate-*` 残留。
 - [x] 提权 helper 结果文件权限：普通用户 GUI 能读取 result JSON（Linux 之前因 root 0600 卡住，Windows 也需确认 ACL/可读）；临时 `%APPDATA%\cdn-ip-pref\.hosts-elevate-*.json*` 文件成功后清理，取消/失败也清理。
   > 实测（UAC 成功后）：`%APPDATA%\cdn-ip-pref` 无 `.hosts-elevate-*` 临时文件残留；`hosts.backup` 所有者为 `BUILTIN\Administrators`，普通用户 `asus` 仍具读写权限（`icacls` 显示 F），GUI 正常读取结果完成并刷新状态/日志。
 - [x] **路径含空格/中文**：把 exe 放到 `C:\Test Folder\cdn-ip-pref.exe`、配置放到含空格路径并用 `CDN_IP_PREF_CONFIG` 指定；检查 `ShellExecuteW` 的 `--elevated-apply "<payload>" "<result>"` 参数引号解析、UAC 后 helper 正确定位文件和写 hosts。
@@ -145,8 +145,8 @@
   > 已记录：`xray_tun` index 14（Wintun，RouteMetric 0）与 `以太网` index 19（物理，RouteMetric 0/InterfaceMetric 25），测试时开启 xray_tun。
 - [ ] `ipconfig /all`（可脱敏）与测试时是否开代理/TUN
   > 已记录 TUN 开启；未保存完整脱敏 `ipconfig /all`。
-- [ ] UAC 取消时是否卡在 98% 或正常报错
-  > 未测（需人工 UAC）。
+- [x] UAC 取消时是否卡在 98% 或正常报错
+  > 实测正常报错并进入红色失败态，未卡 98%；hosts/backup 未被修改。
 - [x] 任何失败步骤的 stderr/弹窗文字；本清单勾选结果
   > 已记录失败项：`umeme` 排除域名实测与预期不符；其余失败均为预期测试场景。
 
@@ -172,6 +172,6 @@
   3. 运行中/托盘快捷操作 UI 状态同步（同上）。
 - 已知问题/待办：
   1. 排除域名（NXDOMAIN 的 `umeme.tekkam.dpdns.org`）仍被 `/cdn-cgi/trace` 200 判为可用并计划 `switch`，与清单预期不符，需确认是否应增加域名可解析/可归属校验。
-  2. UAC 提权成功（Apply）已实机验证；**UAC 取消、管理员直启、GUI Rollback 的 UAC 流程**仍需在 UAC 安全桌面补测。
+  2. UAC 提权成功（Apply）与 UAC 取消（红色失败态、hosts/备份不变、无临时文件残留）均已实机验证；**管理员直启、GUI Rollback 的 UAC 流程**仍需在 UAC 安全桌面补测。
   3. 当前 hosts 已由成功的 Apply 写入 3 条受管映射，如需继续测试基线 keep 场景可直接再跑仅测速。
 - 环境备注：当前仓库目录带有 Low Mandatory Level/特殊 ACL（`icacls` 可查看），直接运行位于该目录的 exe 时 WebView2 创建 controller 报 `0x8000ffff`；测试前对 exe 执行 `icacls bin\cdn-ip-pref.exe /setintegritylevel Medium` 后正常（普通用户目录无此限制）。
