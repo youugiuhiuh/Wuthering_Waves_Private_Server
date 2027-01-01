@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -123,11 +124,8 @@ func TestRunConflictDoesNotMarkFailureAndDetectsBackground(t *testing.T) {
 	}
 	svc := NewAppService(cfgPath)
 	lock := filepath.Join(dir, ".cdn-ip-pref-run.lock")
-	if err := os.WriteFile(lock, []byte("999999 1700000000\n"), 0o600); err != nil {
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d %d\n", os.Getpid(), time.Now().Unix())), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if !svc.IsBackgroundRunning() {
-		t.Fatal("expected background run lock to be detected")
 	}
 	if _, err := svc.Apply(); !errors.Is(err, ErrRunInProgress) {
 		t.Fatalf("expected ErrRunInProgress, got %v", err)
@@ -139,10 +137,18 @@ func TestRunConflictDoesNotMarkFailureAndDetectsBackground(t *testing.T) {
 	if st.LastError != "" || st.Result != nil {
 		t.Fatalf("conflict must not pollute failure state: %+v", st)
 	}
-	if err := os.Remove(lock); err != nil {
+	if err := os.WriteFile(lock, []byte("999999 1700000000\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if svc.IsBackgroundRunning() {
-		t.Fatal("lock removal should clear background state")
+		t.Fatal("dead process lock must not count as background running")
+	}
+	release, err := acquireRunLock(dir)
+	if err != nil {
+		t.Fatalf("dead process lock should be cleaned automatically: %v", err)
+	}
+	release()
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("lock should be released")
 	}
 }
