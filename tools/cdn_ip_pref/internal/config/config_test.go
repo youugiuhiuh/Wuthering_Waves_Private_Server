@@ -10,7 +10,7 @@ import (
 
 func TestDefaultRanges(t *testing.T) {
 	if len(DefaultIPRanges) != 15 {
-		t.Fatalf("want 15 ranges, got %d", len(DefaultIPRanges))
+		t.Fatalf("期望 15 个网段，实际 %d", len(DefaultIPRanges))
 	}
 	for _, d := range Default([]string{"example.com"}).Domains {
 		if d != "example.com" {
@@ -23,12 +23,12 @@ func TestDomainsValidation(t *testing.T) {
 	bad := [][]string{{}, {"not a domain"}, {"exämple.com"}, {"-bad.com"}, {"a..b.com"}, {strings.Repeat("a", 64) + ".com"}}
 	for _, b := range bad {
 		if _, err := ValidateDomains(b); err == nil {
-			t.Fatalf("expected error for %v", b)
+			t.Fatalf("%v 应当报错", b)
 		}
 	}
 	got, err := ValidateDomains([]string{"Example.COM.", "example.com", "b.example.org"})
 	if err != nil || len(got) != 2 || got[0] != "example.com" || got[1] != "b.example.org" {
-		t.Fatalf("got %v err %v", got, err)
+		t.Fatalf("实际 %v 错误 %v", got, err)
 	}
 }
 
@@ -36,12 +36,12 @@ func TestConfigValidation(t *testing.T) {
 	c := Default([]string{"example.com"})
 	c.Port = 70000
 	if err := c.Validate(); err == nil {
-		t.Fatal("port")
+		t.Fatal("端口越界")
 	}
 	c = Default([]string{"example.com"})
 	c.MaxLoss = 1.5
 	if err := c.Validate(); err == nil {
-		t.Fatal("loss")
+		t.Fatal("丢包上限越界")
 	}
 	c = Default([]string{"example.com"})
 	c.IPRanges = []string{"173.245.48.0/12"}
@@ -50,12 +50,12 @@ func TestConfigValidation(t *testing.T) {
 	}
 	c.IPRanges = []string{"173.245.48.0/8"}
 	if err := c.Validate(); err == nil {
-		t.Fatal("broad range")
+		t.Fatal("网段过宽")
 	}
 	c = Default([]string{"example.com"})
 	c.MaxCandidates = 0
 	if err := c.Validate(); err == nil {
-		t.Fatal("candidates")
+		t.Fatal("候选数不合法")
 	}
 }
 
@@ -79,7 +79,7 @@ func TestJSONRejectsWrongTypes(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "c.json")
 		_ = os.WriteFile(p, data, 0o600)
 		if _, err := Load(p); err == nil {
-			t.Fatalf("expected error for field %s", tc.field)
+			t.Fatalf("字段 %s 应当报错", tc.field)
 		}
 	}
 }
@@ -90,7 +90,7 @@ func TestInitLoadSaveRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Load(p); err == nil {
-		t.Fatal("sample with empty domains must fail Load")
+		t.Fatal("空域名的样例配置必须让 Load 失败")
 	}
 	c := Default([]string{"Example.com"})
 	c.DownloadTest = false
@@ -102,9 +102,9 @@ func TestInitLoadSaveRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got.Domains) != 1 || got.Domains[0] != "example.com" || got.DownloadTest {
-		t.Fatalf("bad roundtrip: %+v", got)
+		t.Fatalf("往返序列化结果不符：%+v", got)
 	}
 	if strings.Contains(DefaultPath(), "..") {
-		t.Fatal("bad default path")
+		t.Fatal("默认路径不对")
 	}
 }

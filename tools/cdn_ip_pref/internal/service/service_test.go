@@ -115,10 +115,10 @@ func TestNormalFlowWritesHosts(t *testing.T) {
 	svc := newTestService(t, cfg, p, "127.0.0.1 localhost\n")
 	res := svc.Run(false, false)
 	if !res.OK || res.Entries["a.example.com"] == "" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 	if len(res.Decisions) != 1 || res.Decisions[0].Colo != "HKG" || res.Decisions[0].SpeedMBps <= 0 {
-		t.Fatalf("decision meta missing: %+v", res.Decisions)
+		t.Fatalf("决策缺少 meta：%+v", res.Decisions)
 	}
 	raw, _ := os.ReadFile(svc.HostsPath)
 	if !strings.Contains(string(raw), "a.example.com") {
@@ -130,13 +130,13 @@ func TestAllRestrictedReturnsDNS(t *testing.T) {
 	cfg := baseCfg()
 	cfg.DownloadTest = false
 	p := &fakeProber{headStatus: map[string]int{}, smallBody: "Error 1034 Edge IP Restricted"}
-	// mark all sampled candidates 403 via default? set big map impossible; make fake return 403 always
+	// 无法靠默认值给所有抽样候选打 403（IP 未知），改用始终返回 403 的 prober
 	p2 := &alwaysRestricted{fakeProber: p}
 	old := hosts.ReplaceBlock("127.0.0.1 localhost\n", map[string]string{"a.example.com": "203.0.113.9"}, "")
 	svc := newTestService(t, cfg, p2, old)
 	res := svc.Run(false, false)
 	if !res.OK || res.Decisions[0].Action != "return_dns" || res.Entries["a.example.com"] != "" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 }
 
@@ -155,7 +155,7 @@ func TestPartialRestrictedKeepsOld(t *testing.T) {
 	svc := newTestService(t, cfg, p, old)
 	res := svc.Run(false, false)
 	if !res.OK || res.Decisions[0].Action != "keep" || res.Entries["a.example.com"] != "203.0.113.9" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 }
 
@@ -183,7 +183,7 @@ func Test429TwiceKeepsOld(t *testing.T) {
 	svc := newTestService(t, cfg, p, old)
 	res := svc.Run(false, false)
 	if !res.OK || res.Decisions[0].Action != "skip_429" || res.Entries["a.example.com"] != "203.0.113.9" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 }
 
@@ -201,11 +201,11 @@ func TestBindErrorFailClosed(t *testing.T) {
 	before, _ := os.ReadFile(svc.HostsPath)
 	res := svc.Run(false, false)
 	if res.OK || !strings.Contains(res.Error, "bind failed") {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 	after, _ := os.ReadFile(svc.HostsPath)
 	if string(before) != string(after) {
-		t.Fatal("hosts changed")
+		t.Fatal("hosts 被改动")
 	}
 }
 
@@ -218,11 +218,11 @@ func TestDryRunAndBaselineThreshold(t *testing.T) {
 	before, _ := os.ReadFile(svc.HostsPath)
 	res := svc.Run(true, false)
 	if !res.OK || !res.DryRun || res.Decisions[0].Action != "keep" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 	after, _ := os.ReadFile(svc.HostsPath)
 	if string(before) != string(after) {
-		t.Fatal("dry-run modified hosts")
+		t.Fatal("仅测速模式改动了 hosts")
 	}
 }
 
@@ -238,7 +238,7 @@ func TestWriteFailureAndRollback(t *testing.T) {
 	svc.BackupPath = filepath.Join(blocker, "backup")
 	res := svc.Run(false, false)
 	if res.OK {
-		t.Fatal("should fail backup")
+		t.Fatal("备份失败时应返回失败")
 	}
 }
 
@@ -258,7 +258,7 @@ func TestXHTTPDomainValidatedByTraceEvenIfRoot404(t *testing.T) {
 	svc := newTestService(t, cfg, &traceOKHead404{fakeProber: &fakeProber{}}, "127.0.0.1 localhost\n")
 	res := svc.Run(false, false)
 	if !res.OK || res.Decisions[0].Action != "switch" || res.Entries["a.example.com"] == "" {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 }
 
@@ -289,13 +289,13 @@ func TestRecheckMissKeepsBaselineWithRecheckNumbers(t *testing.T) {
 	svc := newTestService(t, cfg, &recheckProber{fakeProber: &fakeProber{}}, old)
 	res := svc.Run(false, false)
 	if !res.OK {
-		t.Fatalf("res=%+v", res)
+		t.Fatalf("结果=%+v", res)
 	}
 	d := res.Decisions[0]
 	if d.Action != "keep" || d.Note != "recheck did not beat threshold" {
-		t.Fatalf("decision=%+v", d)
+		t.Fatalf("决策=%+v", d)
 	}
 	if d.BaselineMs == nil || *d.BaselineMs != 200 || d.CandidateMs != 190 {
-		t.Fatalf("want recheck numbers base 200 cand 190, got %+v", d)
+		t.Fatalf("复核数字应为 基线 200 候选 190，实际 %+v", d)
 	}
 }

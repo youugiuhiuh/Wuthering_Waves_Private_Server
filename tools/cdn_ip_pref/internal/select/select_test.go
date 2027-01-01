@@ -9,21 +9,21 @@ func TestSampleCandidates(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	ips, err := SampleCandidates([]string{"198.18.0.0/20", "203.0.113.0/24"}, 10, rng)
 	if err != nil || len(ips) != 10 {
-		t.Fatalf("len=%d err=%v", len(ips), err)
+		t.Fatalf("数量=%d 错误=%v", len(ips), err)
 	}
 	seen := map[string]bool{}
 	for _, ip := range ips {
 		if seen[ip] {
-			t.Fatal("dup")
+			t.Fatal("存在重复 IP")
 		}
 		seen[ip] = true
 	}
 	// /31 and /32 handled without panic.
 	if ips, err = SampleCandidates([]string{"198.18.0.0/31"}, 4, rng); err != nil || len(ips) != 1 {
-		t.Fatalf("slash31: %v %v", ips, err)
+		t.Fatalf("/31 网段：%v %v", ips, err)
 	}
 	if ips, err = SampleCandidates([]string{"198.18.0.7/32"}, 4, rng); err != nil || len(ips) != 1 || ips[0] != "198.18.0.7" {
-		t.Fatalf("slash32: %v %v", ips, err)
+		t.Fatalf("/32 网段：%v %v", ips, err)
 	}
 }
 
@@ -48,23 +48,23 @@ func TestFilterAndColo(t *testing.T) {
 	want := []string{"h1", "s1", "l1", "h2"}
 	for i, w := range want {
 		if strat[i].IP != w {
-			t.Fatalf("got %+v want %v", strat, want)
+			t.Fatalf("实际 %+v 期望 %v", strat, want)
 		}
 	}
 }
 
 func TestDownloadMedianBlockStatus(t *testing.T) {
 	if !IsValidDownload(200, 950, 1000, 0) || !IsValidDownload(206, 1000, 1000, 0) || IsValidDownload(200, 949, 1000, 0) || IsValidDownload(302, 1000, 1000, 0) {
-		t.Fatal("download validation")
+		t.Fatal("下载校验结果不对")
 	}
 	if MedianMbps(nil) != 0 || MedianMbps([]SpeedResult{{SpeedMBps: 1, Valid: true}, {SpeedMBps: 3, Valid: true}}) != 2 {
-		t.Fatal("median")
+		t.Fatal("中位数计算不对")
 	}
 	if MedianMbps([]SpeedResult{{SpeedMBps: 1, Valid: true}, {SpeedMBps: 99, Valid: false}, {SpeedMBps: 5, Valid: true}, {SpeedMBps: 7, Valid: true}}) != 5 {
-		t.Fatal("median odd")
+		t.Fatal("奇数样本中位数不对")
 	}
 	if DetectBlockStatus("Error 1034 Edge IP Restricted") != "1034" || DetectBlockStatus("error code: 1003") != "1003" || DetectBlockStatus("serial 10345") != "" || DetectBlockStatus("1034 and 1003") != "1034" || DetectBlockStatus("ok") != "" {
-		t.Fatal("block status")
+		t.Fatal("封锁状态识别不对")
 	}
 	for _, s := range []int{200, 204, 301, 302, 303, 307, 308, 401, 403} {
 		if !HeadStatusAcceptable(s) {
@@ -82,9 +82,9 @@ func f(v float64) *float64 { return &v }
 
 func TestShouldSwitch(t *testing.T) {
 	if !ShouldSwitch(nil, 100, 15, 30) || !ShouldSwitch(f(0), 100, 15, 30) || !ShouldSwitch(f(100), 70, 15, 30) {
-		t.Fatal("should switch true cases")
+		t.Fatal("应当切换的用例判定失败")
 	}
 	if ShouldSwitch(f(100), 70.01, 15, 30) || ShouldSwitch(f(1000), 850.1, 15, 30) || ShouldSwitch(f(200), 185, 15, 30) {
-		t.Fatal("should switch false cases")
+		t.Fatal("不应切换的用例判定失败")
 	}
 }

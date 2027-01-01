@@ -23,12 +23,12 @@ func TestParseTimerNextRun(t *testing.T) {
 			if c.name == "absolute next" {
 				want := time.UnixMicro(1798785685940629).Format("Mon 2006-01-02 15:04:05 MST")
 				if got != want {
-					t.Fatalf("got %q want %q", got, want)
+					t.Fatalf("实际 %q 期望 %q", got, want)
 				}
 				return
 			}
 			if got != "" {
-				t.Fatalf("want empty, got %q", got)
+				t.Fatalf("应为空，实际 %q", got)
 			}
 		})
 	}

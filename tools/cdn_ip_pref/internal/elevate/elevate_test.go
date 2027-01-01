@@ -25,16 +25,16 @@ func TestExecuteApplyRollbackAndResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(hp); string(b) == "127.0.0.1 localhost\n" {
-		t.Fatal("hosts not updated")
+		t.Fatal("hosts 未更新")
 	}
 	if err := Execute(Action{Mode: "rollback", HostsPath: hp, BackupPath: bp}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(hp); string(b) != "127.0.0.1 localhost\n" {
-		t.Fatal("not rolled back")
+		t.Fatal("未回滚")
 	}
 	if err := Execute(Action{Mode: "bad", HostsPath: hp}); err == nil {
-		t.Fatal("bad mode should error")
+		t.Fatal("未知模式应当报错")
 	}
 	rp := filepath.Join(dir, "res.json")
 	if err := WriteResult(rp, errors.New("boom")); err != nil {

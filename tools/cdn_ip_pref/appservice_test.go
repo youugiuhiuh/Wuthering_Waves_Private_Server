@@ -24,7 +24,7 @@ func TestAppServiceConfigStateAndValidation(t *testing.T) {
 		t.Fatal(st.ConfigPath)
 	}
 	if st.ConfigError == "" {
-		t.Fatal("new sample config with empty domains should report configError")
+		t.Fatal("空域名的新样例配置应报 configError")
 	}
 	cfg := config.Default([]string{"a.example.com"})
 	if err := svc.SaveConfig(cfg); err != nil {
@@ -37,7 +37,7 @@ func TestAppServiceConfigStateAndValidation(t *testing.T) {
 	bad := cfg
 	bad.Domains = nil
 	if err := svc.SaveConfig(bad); err == nil {
-		t.Fatal("empty domains should fail")
+		t.Fatal("空域名应当保存失败")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cdn-ip-pref.log")); err != nil && !strings.Contains(err.Error(), "no such") {
 		t.Fatal(err)
@@ -100,14 +100,14 @@ func TestApplyElevatesOnlyHostsWrite(t *testing.T) {
 	}
 	res, err := svc.Apply()
 	if err != nil || !res.OK || res.DryRun || res.Entries["a.example.com"] == "" {
-		t.Fatalf("res=%+v err=%v", res, err)
+		t.Fatalf("结果=%+v 错误=%v", res, err)
 	}
 	if got.Mode != "apply" || got.Entries["a.example.com"] == "" {
-		t.Fatalf("action=%+v", got)
+		t.Fatalf("动作=%+v", got)
 	}
 	text, _ := os.ReadFile(hostsPath)
 	if !strings.Contains(string(text), "a.example.com") {
-		t.Fatalf("hosts not written: %s", text)
+		t.Fatalf("hosts 未写入：%s", text)
 	}
 	if _, ok, err := hosts.ReadManagedIP(string(text), "a.example.com"); err != nil || !ok {
 		t.Fatal(ok, err)
