@@ -149,6 +149,28 @@ function renderHosts(st: State) {
   }
 }
 
+const ACTION_LABELS: Record<string, string> = {
+  switch: "切换",
+  keep: "保持",
+  return_dns: "交还 DNS",
+  skip_429: "跳过（429）",
+};
+
+function translateNote(note: string): string {
+  if (!note) return "—";
+  const exact: Record<string, string> = {
+    "already best": "已是最优",
+    "baseline not beaten by threshold": "未达到切换阈值",
+    "no usable candidate": "无可用候选",
+    "baseline 429; keep old": "基线 429，保留旧映射",
+    "site rate limited (429 x2)": "站点限流（连续 429 两次）",
+  };
+  if (exact[note]) return exact[note];
+  const restricted = /^edge IP restricted \((.+)\)$/.exec(note);
+  if (restricted) return `边缘 IP 受限（${restricted[1]}）`;
+  return note;
+}
+
 function renderDecisionTable(res: RunResult | null | undefined) {
   const body = $("decisionBody");
   body.textContent = "";
@@ -170,14 +192,14 @@ function renderDecisionTable(res: RunResult | null | undefined) {
       d.candidate_ip || "-",
       d.baseline_ip ? `${d.baseline_ip}${d.baseline_ms != null ? ` (${d.baseline_ms.toFixed(1)}ms)` : ""}` : "-",
       `${d.candidate_ms.toFixed(1)}ms`,
-      d.note || "",
+      translateNote(d.note || ""),
     ];
     cells.forEach((text, i) => {
       const td = document.createElement("td");
       if (i === 1) {
         const badge = document.createElement("span");
         badge.className = `badge ${d.action}`;
-        badge.textContent = d.action;
+        badge.textContent = ACTION_LABELS[d.action] || d.action;
         td.appendChild(badge);
       } else {
         td.textContent = text;
