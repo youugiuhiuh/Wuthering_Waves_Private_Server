@@ -145,7 +145,7 @@ func validateSchedulerRequest(req schedulerRequest) error {
 	switch req.Action {
 	case "install":
 		if req.IntervalHours <= 0 {
-			return errors.New("scheduled interval must be > 0")
+			return errors.New("定时间隔必须大于 0")
 		}
 		if _, err := os.Stat(req.SourceExe); err != nil {
 			return err
@@ -156,10 +156,10 @@ func validateSchedulerRequest(req schedulerRequest) error {
 		}
 	case "remove":
 	default:
-		return errors.New("unknown scheduler action: " + req.Action)
+		return errors.New("未知的调度动作：" + req.Action)
 	}
 	if strings.TrimSpace(req.ConfigPath) == "" {
-		return errors.New("config path must not be empty")
+		return errors.New("配置路径不能为空")
 	}
 	return nil
 }

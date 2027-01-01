@@ -45,7 +45,7 @@ func platformLaunchElevated(exe, mode, payloadPath, resultPath string) error {
 		1, // SW_SHOWNORMAL
 	)
 	if ret <= 32 {
-		return fmt.Errorf("UAC elevation failed or cancelled: %v", callErr)
+		return fmt.Errorf("UAC 提权失败或被取消：%v", callErr)
 	}
 	return nil
 }

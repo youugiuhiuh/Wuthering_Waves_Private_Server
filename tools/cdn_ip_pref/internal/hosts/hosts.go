@@ -38,17 +38,17 @@ func SystemHostsPath() string {
 
 func DecodeHosts(raw []byte) (string, string, error) {
 	if bytes.HasPrefix(raw, []byte{0xff, 0xfe}) || bytes.HasPrefix(raw, []byte{0xfe, 0xff}) {
-		return "", "", errf("UTF-16 hosts file is not supported")
+		return "", "", errf("不支持 UTF-16 编码的 hosts 文件")
 	}
 	if bytes.Contains(raw, []byte{0}) {
-		return "", "", errf("hosts file looks binary/UTF-16, refusing to edit")
+		return "", "", errf("hosts 文件看起来是二进制或 UTF-16，拒绝修改")
 	}
 	data := raw
 	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
 		data = raw[3:]
 	}
 	if !utf8.Valid(data) {
-		return "", "", errf("hosts file is not UTF-8/ASCII")
+		return "", "", errf("hosts 文件不是 UTF-8/ASCII 编码")
 	}
 	text := string(data)
 	nl := "\n"
@@ -77,15 +77,15 @@ func stripBlockLines(lines []string) ([]string, []string, error) {
 		return lines, nil, nil
 	}
 	if len(begins) != 1 || len(ends) != 1 {
-		return nil, nil, errf("managed hosts block markers are unbalanced")
+		return nil, nil, errf("受管区块的起止标记不配对")
 	}
 	b, e := begins[0], ends[0]
 	if b > e {
-		return nil, nil, errf("managed hosts block END precedes BEGIN")
+		return nil, nil, errf("受管区块的结束标记出现在起始标记之前")
 	}
 	for _, l := range lines[e+1:] {
 		if strings.TrimSpace(l) != "" {
-			return nil, nil, errf("managed hosts block must be at the end of hosts file")
+			return nil, nil, errf("受管区块必须位于 hosts 文件末尾")
 		}
 	}
 	outside := append(append([]string{}, lines[:b]...), lines[e+1:]...)
@@ -109,11 +109,11 @@ func ValidateExisting(text string, managedDomains []string) (map[string]string, 
 		}
 		parts := strings.Fields(s)
 		if len(parts) != 2 {
-			return nil, errf("invalid managed hosts line: %q", line)
+			return nil, errf("受管区块中的行不合法：%q", line)
 		}
 		ip := net.ParseIP(parts[0])
 		if ip == nil || ip.To4() == nil {
-			return nil, errf("invalid IPv4 in managed block: %s", parts[0])
+			return nil, errf("受管区块中的 IPv4 不合法：%s", parts[0])
 		}
 		managed[strings.ToLower(parts[1])] = parts[0]
 	}
@@ -156,15 +156,15 @@ func ValidateExisting(text string, managedDomains []string) (map[string]string, 
 			continue
 		}
 		if inOther {
-			return nil, errf("another tool block at line %d manages a protected domain", lineno+1)
+			return nil, errf("第 %d 行存在其他工具的区块，且包含受保护域名", lineno+1)
 		}
 		if strings.Contains(parts[0], ":") {
-			return nil, errf("IPv6 mapping for protected domain at line %d", lineno+1)
+			return nil, errf("第 %d 行存在受保护域名的 IPv6 映射", lineno+1)
 		}
 		if len(parts) > 2 {
-			return nil, errf("multi-alias line for protected domain at line %d", lineno+1)
+			return nil, errf("第 %d 行存在受保护域名的多别名映射", lineno+1)
 		}
-		return nil, errf("existing mapping outside managed block for protected domain at line %d", lineno+1)
+		return nil, errf("第 %d 行在受管区块之外已有受保护域名的映射", lineno+1)
 	}
 	return managed, nil
 }
@@ -228,7 +228,7 @@ func ReadManagedIP(text, domain string) (string, bool, error) {
 		return "", false, nil
 	}
 	if len(begins) != 1 || len(ends) != 1 || begins[0] > ends[0] {
-		return "", false, errf("managed hosts block markers are unbalanced")
+		return "", false, errf("受管区块的起止标记不配对")
 	}
 	for _, line := range lines[begins[0]+1 : ends[0]] {
 		parts := strings.Fields(line)
@@ -254,11 +254,11 @@ func ReadManagedEntries(text string) (map[string]string, error) {
 		}
 		parts := strings.Fields(s)
 		if len(parts) != 2 {
-			return nil, errf("invalid managed hosts line: %q", line)
+			return nil, errf("受管区块中的行不合法：%q", line)
 		}
 		ip := net.ParseIP(parts[0])
 		if ip == nil || ip.To4() == nil {
-			return nil, errf("invalid IPv4 in managed block: %s", parts[0])
+			return nil, errf("受管区块中的 IPv4 不合法：%s", parts[0])
 		}
 		out[strings.ToLower(parts[1])] = parts[0]
 	}
@@ -314,7 +314,7 @@ func WriteHosts(entries map[string]string, hostsPath, backupPath string, protect
 	}
 	raw, err := os.ReadFile(hostsPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errf("cannot read hosts %s: %v", hostsPath, err)
+		return errf("无法读取 hosts %s：%v", hostsPath, err)
 	}
 	if err != nil {
 		raw = nil
@@ -337,21 +337,21 @@ func WriteHosts(entries map[string]string, hostsPath, backupPath string, protect
 		return nil
 	}
 	if err := BackupHosts(hostsPath, backupPath); err != nil {
-		return errf("backup hosts failed: %v", err)
+		return errf("备份 hosts 失败：%v", err)
 	}
 	var mode os.FileMode
 	if st, err := os.Stat(hostsPath); err == nil {
 		mode = st.Mode().Perm()
 	}
 	if err := atomicWrite(hostsPath, newRaw, mode); err != nil {
-		return errf("cannot write hosts %s: %v (run as administrator/root)", hostsPath, err)
+		return errf("无法写入 hosts %s：%v（需要 root/管理员权限）", hostsPath, err)
 	}
 	check, err := os.ReadFile(hostsPath)
 	if err != nil || !bytes.Equal(check, newRaw) {
 		if len(raw) > 0 {
 			_ = atomicWrite(hostsPath, raw, mode)
 		}
-		return errf("hosts read-back verification failed")
+		return errf("hosts 写回后校验失败")
 	}
 	return nil
 }
@@ -359,24 +359,24 @@ func WriteHosts(entries map[string]string, hostsPath, backupPath string, protect
 func RollbackHosts(hostsPath, backupPath string) error {
 	raw, err := os.ReadFile(backupPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return errf("backup not found: %s", backupPath)
+		return errf("找不到 hosts 备份：%s", backupPath)
 	}
 	if err != nil {
 		return err
 	}
 	if _, _, err := DecodeHosts(raw); err != nil {
-		return errf("invalid hosts backup: %v", err)
+		return errf("hosts 备份无效：%v", err)
 	}
 	var mode os.FileMode
 	if st, err := os.Stat(hostsPath); err == nil {
 		mode = st.Mode().Perm()
 	}
 	if err := atomicWrite(hostsPath, raw, mode); err != nil {
-		return errf("cannot rollback hosts: %v", err)
+		return errf("无法回滚 hosts：%v", err)
 	}
 	check, err := os.ReadFile(hostsPath)
 	if err != nil || !bytes.Equal(check, raw) {
-		return errf("rollback verification failed")
+		return errf("回滚后校验失败")
 	}
 	return nil
 }

@@ -15,7 +15,7 @@ func platformElevated() bool { return os.Geteuid() == 0 }
 func platformLaunchElevated(exe, mode, payloadPath, resultPath string) error {
 	pkexec, err := exec.LookPath("pkexec")
 	if err != nil {
-		return fmt.Errorf("pkexec not found; run as root/sudo or install polkit: %w", err)
+		return fmt.Errorf("未找到 pkexec；请以 root/sudo 运行或安装 polkit：%w", err)
 	}
 	cmd := exec.Command(pkexec, exe, mode, payloadPath, resultPath)
 	var stderr bytes.Buffer
@@ -28,7 +28,7 @@ func platformLaunchElevated(exe, mode, payloadPath, resultPath string) error {
 			if msg == "" {
 				msg = runErr.Error()
 			}
-			return fmt.Errorf("elevation failed: %s", msg)
+			return fmt.Errorf("提权失败：%s", msg)
 		}
 	}
 	return nil

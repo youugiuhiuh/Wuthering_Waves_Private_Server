@@ -186,7 +186,7 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
-		return service.RunResult{}, errors.New("a run is already in progress")
+		return service.RunResult{}, errors.New("已有一次运行正在进行中")
 	}
 	a.running = true
 	a.mu.Unlock()
@@ -295,7 +295,7 @@ func (a *AppService) Rollback() error {
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
-		return errors.New("a run is already in progress")
+		return errors.New("已有一次运行正在进行中")
 	}
 	a.running = true
 	a.mu.Unlock()
@@ -349,7 +349,7 @@ func (a *AppService) Running() bool {
 // RevealPath opens the containing folder with the given known app path selected.
 func (a *AppService) RevealPath(target string) error {
 	if strings.TrimSpace(target) == "" {
-		return errors.New("path must not be empty")
+		return errors.New("路径不能为空")
 	}
 	allowed := map[string]bool{
 		filepath.Clean(a.configPath):                               true,
@@ -359,7 +359,7 @@ func (a *AppService) RevealPath(target string) error {
 	}
 	clean := filepath.Clean(target)
 	if !allowed[clean] {
-		return errors.New("path is not an application path")
+		return errors.New("路径不是可执行程序路径")
 	}
 	if _, err := os.Stat(clean); err != nil {
 		return err

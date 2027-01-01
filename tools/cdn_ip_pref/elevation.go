@@ -87,18 +87,18 @@ func runHostAction(action elevate.Action, payloadDir string) error {
 		if rerr == nil {
 			if !res.OK {
 				if res.Error == "" {
-					return errors.New("elevated helper failed")
+					return errors.New("提权辅助进程失败")
 				}
 				return errors.New(res.Error)
 			}
 			return nil
 		}
 		if errors.Is(rerr, os.ErrPermission) {
-			return errors.New("elevated helper result is not readable (permission denied)")
+			return errors.New("提权辅助进程的结果不可读（权限不足）")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("elevated helper timed out (elevation cancelled or no result)")
+	return errors.New("提权辅助进程超时（授权被取消或没有结果）")
 }
 
 func runSchedulerElevated(req schedulerRequest, payloadDir string) error {
@@ -134,16 +134,16 @@ func runSchedulerElevated(req schedulerRequest, payloadDir string) error {
 		if rerr == nil {
 			if !res.OK {
 				if res.Error == "" {
-					return errors.New("elevated scheduler helper failed")
+					return errors.New("调度提权辅助进程失败")
 				}
 				return errors.New(res.Error)
 			}
 			return nil
 		}
 		if errors.Is(rerr, os.ErrPermission) {
-			return errors.New("elevated helper result is not readable (permission denied)")
+			return errors.New("提权辅助进程的结果不可读（权限不足）")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("elevated helper timed out (elevation cancelled or no result)")
+	return errors.New("提权辅助进程超时（授权被取消或没有结果）")
 }

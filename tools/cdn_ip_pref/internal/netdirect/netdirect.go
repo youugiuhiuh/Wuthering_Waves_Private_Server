@@ -167,11 +167,11 @@ func windowsInterfaceIndexByName(alias string) (int, error) {
 	safe := strings.ReplaceAll(alias, "'", "''")
 	out, err := powershell(fmt.Sprintf("(Get-NetAdapter -Name '%s').ifIndex", safe))
 	if err != nil {
-		return 0, bindErrf("cannot resolve Windows interface %s: %v", alias, err)
+		return 0, bindErrf("无法解析 Windows 网卡 %s：%v", alias, err)
 	}
 	idx, err := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil {
-		return 0, bindErrf("cannot resolve Windows interface %s", alias)
+		return 0, bindErrf("无法解析 Windows 网卡 %s", alias)
 	}
 	return idx, nil
 }
@@ -190,21 +190,21 @@ func ResolveOutbound(configured, platform string) (Outbound, error) {
 		if configured != "" {
 			iface, err := net.InterfaceByName(configured)
 			if err != nil {
-				return Outbound{}, bindErrf("unknown network interface: %s", configured)
+				return Outbound{}, bindErrf("未知的网卡：%s", configured)
 			}
 			return Outbound{Interface: configured, Index: iface.Index}, nil
 		}
 		raw, err := os.ReadFile("/proc/net/route")
 		if err != nil {
-			return Outbound{}, bindErrf("cannot read /proc/net/route: %v", err)
+			return Outbound{}, bindErrf("无法读取 /proc/net/route：%v", err)
 		}
 		name, ok := LinuxDefaultInterface(string(raw))
 		if !ok {
-			return Outbound{}, bindErrf("cannot auto-detect a physical default-route interface (TUN only or ambiguous?); set outbound_interface in config")
+			return Outbound{}, bindErrf("无法自动探测物理默认路由网卡（只有 TUN 或存在歧义？），请在配置里指定 outbound_interface")
 		}
 		iface, err := net.InterfaceByName(name)
 		if err != nil {
-			return Outbound{}, bindErrf("interface %s disappeared: %v", name, err)
+			return Outbound{}, bindErrf("网卡 %s 已消失：%v", name, err)
 		}
 		return Outbound{Interface: name, Index: iface.Index}, nil
 	case platform == "windows":
@@ -223,11 +223,11 @@ func ResolveOutbound(configured, platform string) (Outbound, error) {
 		}
 		out := windowsAutoInterface()
 		if out == nil {
-			return Outbound{}, bindErrf("cannot auto-detect a physical Windows interface; set outbound_interface in config")
+			return Outbound{}, bindErrf("无法自动探测物理 Windows 网卡，请在配置里指定 outbound_interface")
 		}
 		return *out, nil
 	default:
-		return Outbound{}, bindErrf("outbound interface binding is unsupported on platform %s", platform)
+		return Outbound{}, bindErrf("平台 %s 不支持出站网卡绑定", platform)
 	}
 }
 
@@ -300,7 +300,7 @@ func HTTPTLS(ip string, port int, sni, host, method, path string, outbound *Outb
 	ttfb := float64(time.Since(start).Microseconds()) / 1000.0
 	parts := strings.Fields(statusLine)
 	if len(parts) < 2 || !strings.HasPrefix(parts[0], "HTTP/") {
-		return HttpResult{}, fmt.Errorf("malformed HTTP response")
+		return HttpResult{}, fmt.Errorf("HTTP 响应格式异常")
 	}
 	status, err := strconv.Atoi(parts[1])
 	if err != nil {

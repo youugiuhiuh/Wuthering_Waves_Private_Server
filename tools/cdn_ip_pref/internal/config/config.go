@@ -82,23 +82,23 @@ var labelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func ValidateDomains(items []string) ([]string, error) {
 	if items == nil {
-		return nil, fmt.Errorf("domains must not be empty")
+		return nil, fmt.Errorf("域名列表不能为空")
 	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
 		for i := 0; i < len(item); i++ {
 			if item[i] == 0 || item[i] > 127 {
-				return nil, fmt.Errorf("invalid domain: %q", item)
+				return nil, fmt.Errorf("域名格式不合法：%q", item)
 			}
 		}
 		d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(item), "."))
 		if d == "" || len(d) > 253 || !strings.Contains(d, ".") {
-			return nil, fmt.Errorf("invalid domain: %q", item)
+			return nil, fmt.Errorf("域名格式不合法：%q", item)
 		}
 		for _, label := range strings.Split(d, ".") {
 			if !labelRe.MatchString(label) {
-				return nil, fmt.Errorf("invalid domain: %q", item)
+				return nil, fmt.Errorf("域名格式不合法：%q", item)
 			}
 		}
 		if !seen[d] {
@@ -107,7 +107,7 @@ func ValidateDomains(items []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("domains must not be empty")
+		return nil, fmt.Errorf("域名列表不能为空")
 	}
 	return out, nil
 }
@@ -120,7 +120,7 @@ func (c *Config) Validate() error {
 	}
 	c.Domains = domains
 	if c.Port < 1 || c.Port > 65535 {
-		return fmt.Errorf("port must be 1..65535")
+		return fmt.Errorf("端口必须在 1..65535 之间")
 	}
 	if len(c.IPRanges) == 0 {
 		c.IPRanges = append([]string(nil), DefaultIPRanges...)
@@ -130,11 +130,11 @@ func (c *Config) Validate() error {
 	for _, raw := range c.IPRanges {
 		_, ipnet, err := net.ParseCIDR(raw)
 		if err != nil || ipnet.IP.To4() == nil {
-			return fmt.Errorf("invalid IPv4 range: %q", raw)
+			return fmt.Errorf("IPv4 网段不合法：%q", raw)
 		}
 		ones, bits := ipnet.Mask.Size()
 		if bits != 32 || ones < 12 {
-			return fmt.Errorf("range too broad (prefix < /12 not allowed): %q", raw)
+			return fmt.Errorf("网段过宽（不允许小于 /12 的前缀）：%q", raw)
 		}
 		s := ipnet.String()
 		if !seenRange[s] {
@@ -144,7 +144,7 @@ func (c *Config) Validate() error {
 	}
 	c.IPRanges = ranges
 	if !isASCII(c.OutboundInterface) || !isASCII(c.ProbeDomain) {
-		return fmt.Errorf("outbound_interface and probe_domain must be ASCII")
+		return fmt.Errorf("outbound_interface 与 probe_domain 必须是 ASCII")
 	}
 	bounds := []struct {
 		name string
@@ -162,17 +162,17 @@ func (c *Config) Validate() error {
 	}
 	for _, b := range bounds {
 		if b.val < b.min {
-			return fmt.Errorf("%s must be >= %d", b.name, b.min)
+			return fmt.Errorf("%s 必须 >= %d", b.name, b.min)
 		}
 	}
 	if c.MaxLoss < 0 || c.MaxLoss > 1 {
-		return fmt.Errorf("max_loss must be 0..1")
+		return fmt.Errorf("max_loss 必须在 0..1 之间")
 	}
 	if c.MaxLatencyMs <= 0 {
-		return fmt.Errorf("max_latency_ms must be > 0")
+		return fmt.Errorf("max_latency_ms 必须大于 0")
 	}
 	if c.MinImprovementPct < 0 || c.MinImprovementMs < 0 || c.AutoIntervalHours < 0 {
-		return fmt.Errorf("improvement thresholds and auto_interval_hours must be >= 0")
+		return fmt.Errorf("改善阈值与 auto_interval_hours 不能为负")
 	}
 	return nil
 }
@@ -210,15 +210,15 @@ func Load(path string) (Config, error) {
 	var c Config
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return c, fmt.Errorf("cannot read config %s: %w", path, err)
+		return c, fmt.Errorf("无法读取配置 %s：%w", path, err)
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return c, fmt.Errorf("invalid config %s: %w", path, err)
+		return c, fmt.Errorf("配置无效 %s：%w", path, err)
 	}
 	if len(c.Domains) == 0 {
-		return c, fmt.Errorf("domains must not be empty (edit the config and retry)")
+		return c, fmt.Errorf("域名列表不能为空（请编辑配置后重试）")
 	}
 	if err := c.Validate(); err != nil {
 		return Config{}, err

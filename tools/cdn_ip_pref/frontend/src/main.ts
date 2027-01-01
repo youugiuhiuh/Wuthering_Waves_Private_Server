@@ -156,6 +156,20 @@ const ACTION_LABELS: Record<string, string> = {
   skip_429: "跳过（429）",
 };
 
+const TASK_STATE_LABELS: Record<string, string> = {
+  active: "运行中",
+  waiting: "等待中",
+  elapsed: "已过期",
+  inactive: "未激活",
+  failed: "失败",
+  dead: "未加载",
+  installed: "已安装",
+};
+
+function translateTaskState(state: string): string {
+  return TASK_STATE_LABELS[state] || state || "就绪";
+}
+
 function translateNote(note: string): string {
   if (!note) return "—";
   const exact: Record<string, string> = {
@@ -385,7 +399,7 @@ function renderSchedulerStatus(st: any) {
   const interval = Number(st.taskIntervalHours || 0);
   const intervalText = interval > 0 ? `每 ${Number(interval.toFixed(3))} 小时` : "未设置间隔";
   addRow("后台定时任务", st.taskInstalled
-    ? `已安装（${st.taskState || "就绪"}，${intervalText}）`
+    ? `已安装（${translateTaskState(st.taskState)}，${intervalText}）`
     : "未安装（设置自动更新间隔 > 0 并保存后安装）");
   let copyState = "不存在";
   if (st.protectedCopyExists) copyState = st.protectedCopyMatches ? "已同步" : "与当前 exe 不一致，建议同步";

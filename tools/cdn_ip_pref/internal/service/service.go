@@ -251,7 +251,7 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 	}
 	shortlist := selector.StratifiedByColo(candidates, s.Config.ThroughputTop)
 	if len(shortlist) == 0 {
-		return nil, nil, fmt.Errorf("no candidates for throughput test")
+		return nil, nil, fmt.Errorf("没有可用于吞吐测速的候选")
 	}
 	s.reportProgress("吞吐", 0, len(shortlist), 60, fmt.Sprintf("吞吐初测 %d 个候选", len(shortlist)))
 	type initialItem struct {
@@ -290,7 +290,7 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 		}
 	}
 	if len(valid) == 0 {
-		return nil, nil, fmt.Errorf("throughput test failed for all candidates")
+		return nil, nil, fmt.Errorf("所有候选的吞吐测速都失败了")
 	}
 	sort.SliceStable(valid, func(i, j int) bool {
 		if valid[i].speed.SpeedMBps != valid[j].speed.SpeedMBps {
@@ -326,7 +326,7 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 		}
 	}
 	if len(ranked) == 0 {
-		return nil, nil, fmt.Errorf("throughput final failed for all candidates")
+		return nil, nil, fmt.Errorf("所有候选的吞吐决赛都失败了")
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].speed != ranked[j].speed {
@@ -639,7 +639,7 @@ func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {
 	}
 	candidates := selector.FilterCandidates(rawCandidates, s.Config.MaxLatencyMs, s.Config.MaxLoss)
 	if len(candidates) == 0 {
-		return fail(fmt.Errorf("no usable Cloudflare candidate IP found (sampled %d, trace-ok %d, filtered out by max_latency_ms=%.0f/max_loss=%.2f)", len(sampled), len(rawCandidates), s.Config.MaxLatencyMs, s.Config.MaxLoss))
+		return fail(fmt.Errorf("未找到可用的 Cloudflare 候选 IP（抽样 %d，trace 通过 %d，被 max_latency_ms=%.0f/max_loss=%.2f 过滤）", len(sampled), len(rawCandidates), s.Config.MaxLatencyMs, s.Config.MaxLoss))
 	}
 	s.reportProgress("筛选", len(candidates), len(sampled), 58, fmt.Sprintf("可用候选 %d/%d", len(candidates), len(sampled)))
 	ranked, speeds, err := s.rankCandidates(prober, candidates)

@@ -160,14 +160,14 @@ Unregister-ScheduledTask -TaskName 'CDN IP Pref Tray' -Confirm:$false
 	}
 	out, err := runPowerShell(script)
 	if err != nil {
-		return fmt.Errorf("update startup task failed: %v %s", err, out)
+		return fmt.Errorf("更新开机启动任务失败：%v %s", err, out)
 	}
 	return nil
 }
 
 func copyProtectedExeWindows(src string) error {
 	if src == "" {
-		return errors.New("source executable path is empty")
+		return errors.New("源可执行文件路径为空")
 	}
 	target := protectedExePath()
 	if filepath.Clean(src) == filepath.Clean(target) {
@@ -288,7 +288,7 @@ func createTaskWindows(exe, configPath string, intervalHours float64, user strin
 	}
 	out, err := exec.Command("schtasks", "/Create", "/TN", applyTaskName, "/XML", name, "/F").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("create scheduled task failed: %v: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("创建定时任务失败：%v：%s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -300,7 +300,7 @@ func deleteTaskWindows() error {
 		if strings.Contains(strings.ToLower(msg), "cannot find") || strings.Contains(msg, "找不到") {
 			return nil
 		}
-		return fmt.Errorf("delete scheduled task failed: %v: %s", err, msg)
+		return fmt.Errorf("删除定时任务失败：%v：%s", err, msg)
 	}
 	return nil
 }
@@ -343,7 +343,7 @@ func executeSchedulerRequest(req schedulerRequest) error {
 		}
 		return nil
 	}
-	return errors.New("unknown scheduler action")
+	return errors.New("未知的调度动作")
 }
 
 func fixScheduledFileOwnership(configPath string, files ...string) {}

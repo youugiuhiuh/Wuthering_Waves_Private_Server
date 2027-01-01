@@ -29,7 +29,7 @@ func acquireRunLock(dir string) (func(), error) {
 			_ = os.Remove(path)
 			continue
 		}
-		return nil, errors.New("another run is already in progress")
+		return nil, errors.New("已有一次运行正在进行中")
 	}
-	return nil, errors.New("another run is already in progress")
+	return nil, errors.New("已有一次运行正在进行中")
 }

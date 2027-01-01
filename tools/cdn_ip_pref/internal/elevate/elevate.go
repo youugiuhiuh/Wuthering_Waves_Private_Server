@@ -32,7 +32,7 @@ func Execute(a Action) error {
 			return err
 		}
 	default:
-		return fmt.Errorf("unknown elevated mode: %s", a.Mode)
+		return fmt.Errorf("未知的提权模式：%s", a.Mode)
 	}
 	hosts.FlushDNS()
 	return nil

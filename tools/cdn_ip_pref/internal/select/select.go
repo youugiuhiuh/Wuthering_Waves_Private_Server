@@ -52,7 +52,7 @@ func usableHost(ipnet *net.IPNet, prefixLen int, rng *rand.Rand) string {
 
 func SampleCandidates(ranges []string, maxCandidates int, rng *rand.Rand) ([]string, error) {
 	if maxCandidates < 1 {
-		return nil, fmt.Errorf("max_candidates must be >= 1")
+		return nil, fmt.Errorf("max_candidates 必须 >= 1")
 	}
 	if rng == nil {
 		rng = rand.New(rand.NewSource(1))
@@ -63,11 +63,11 @@ func SampleCandidates(ranges []string, maxCandidates int, rng *rand.Rand) ([]str
 	for _, raw := range ranges {
 		_, ipnet, err := net.ParseCIDR(raw)
 		if err != nil || ipnet.IP.To4() == nil {
-			return nil, fmt.Errorf("only IPv4 supported: %s", raw)
+			return nil, fmt.Errorf("仅支持 IPv4：%s", raw)
 		}
 		ones, bits := ipnet.Mask.Size()
 		if bits != 32 || ones < 12 {
-			return nil, fmt.Errorf("range too broad: %s", raw)
+			return nil, fmt.Errorf("网段过宽：%s", raw)
 		}
 		if ones < 24 {
 			base := ipToUint(ipnet.IP)

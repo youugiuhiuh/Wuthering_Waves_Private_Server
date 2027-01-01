@@ -109,7 +109,7 @@ WantedBy=timers.target
 
 func copyProtectedExeLinux(src string) error {
 	if src == "" {
-		return errors.New("source executable path is empty")
+		return errors.New("源可执行文件路径为空")
 	}
 	if filepath.Clean(src) == filepath.Clean(linuxProtectedExe) {
 		return nil
@@ -159,7 +159,7 @@ func writeRootFile(path, content string, mode os.FileMode) error {
 func runCmd(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s %s failed: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s 执行失败：%v：%s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -312,7 +312,7 @@ func executeSchedulerRequest(req schedulerRequest) error {
 	case "remove":
 		return removeLinuxUnits()
 	}
-	return errors.New("unknown scheduler action")
+	return errors.New("未知的调度动作")
 }
 
 func fixScheduledFileOwnership(configPath string, files ...string) {

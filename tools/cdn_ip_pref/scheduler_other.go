@@ -10,16 +10,16 @@ import (
 func platformSchedulerStatus(configPath string) SchedulerStatus {
 	return SchedulerStatus{
 		Platform: runtime.GOOS,
-		Detail:   "scheduled apply is not supported on " + runtime.GOOS,
+		Detail:   "当前平台不支持后台定时任务：" + runtime.GOOS,
 	}
 }
 
 func platformSetAutostart(enabled bool, exe string) error {
-	return errors.New("autostart is not supported on " + runtime.GOOS)
+	return errors.New("当前平台不支持开机自启动：" + runtime.GOOS)
 }
 
 func executeSchedulerRequest(req schedulerRequest) error {
-	return errors.New("scheduled apply is not supported on " + runtime.GOOS)
+	return errors.New("当前平台不支持后台定时任务：" + runtime.GOOS)
 }
 
 func fixScheduledFileOwnership(configPath string, files ...string) {}
