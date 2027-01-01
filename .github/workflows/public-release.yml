@@ -241,9 +241,10 @@ jobs:
           wails3 version
 
       # GTK4/WebKitGTK 开发库（CGO 桌面构建必需）。
-      # 脚本幂等，且无 apt/无提权时只警告不失败。
+      # 用独立脚本而不是 ensure-build-deps.sh：apt 带 DPkg::Lock::Timeout 与
+      # 整体 timeout，避免等 dpkg 锁把 job 挂死（run 53106505515 实测）。
       - name: Install Desktop Build Dependencies
-        run: scripts/ensure-build-deps.sh
+        run: scripts/ensure-desktop-deps.sh
 
       - name: Build cdn_ip_pref ${{ matrix.arch }}
         run: scripts/build-cdn-ip-pref.sh ${{ matrix.arch }}
@@ -322,6 +323,7 @@ jobs:
             # 不带参数 -> 交叉模式同时构出两个架构。
             scripts/build-release-artifacts.sh
             # 桌面工具只能产本机架构（arm64 需原生 GTK4/WebKitGTK），失败只警告。
+            scripts/ensure-desktop-deps.sh || echo "::warning::GTK 开发库安装失败，跳过桌面工具资产"
             scripts/build-cdn-ip-pref.sh || echo "::warning::cdn_ip_pref 回退重建失败，跳过其资产"
           fi
           ls -lh dist/

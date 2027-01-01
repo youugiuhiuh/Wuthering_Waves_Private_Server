@@ -68,42 +68,6 @@ check_deps() {
   return 0
 }
 
-# ── cdn_ip_pref（Wails v3 桌面工具）：GTK4 / WebKitGTK 6.0 开发库 ──────
-# 发布产物含 cdn-ip-pref-linux-<arch>，它是 CGO + GTK4 + WebKitGTK 的原生构建。
-# 缺这些 .pc 文件时 go build 会报 Package 'gtk4' not found。
-#
-# 与上面核心依赖分开装，且必须放在 check_deps 的「已就绪 → exit 0」之前：
-# GitHub 的 ubuntu-latest 自带 libc6-dev/pkg-config/libssl-dev，会直接命中早退，
-# GTK 就装不上了。这里失败只让桌面工具产物缺席，不影响 aegis/installer。
-CDN_PKGCONFIG=(gtk4 webkitgtk-6.0 libsoup-3.0)
-cdn_pkgconfig_ok() {
-  local p
-  for p in "${CDN_PKGCONFIG[@]}"; do
-    pkg-config --exists "$p" 2>/dev/null || return 1
-  done
-  return 0
-}
-if cdn_pkgconfig_ok; then
-  echo "cdn_ip_pref 构建依赖已就绪（gtk4 / webkitgtk-6.0 / libsoup-3.0）跳过安装"
-elif command -v apt-get >/dev/null 2>&1 && { [ "$(id -u)" = "0" ] || command -v sudo >/dev/null 2>&1; }; then
-  CDN_SUDO=""
-  [ "$(id -u)" = "0" ] || CDN_SUDO="sudo"
-  export DEBIAN_FRONTEND=noninteractive
-  $CDN_SUDO apt-get update -qq || echo "::warning::apt-get update 失败，仍然尝试安装 GTK 依赖"
-  if $CDN_SUDO apt-get install -y -qq --no-install-recommends \
-    libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev; then
-    if cdn_pkgconfig_ok; then
-      echo "  ✅ GTK4/WebKitGTK 开发库安装成功"
-    else
-      echo "::warning::GTK 开发库安装后仍不可见，cdn-ip-pref-linux-* 将无法构建"
-    fi
-  else
-    echo "::warning::GTK4/WebKitGTK 开发库安装失败，cdn-ip-pref-linux-* 将缺席"
-  fi
-else
-  echo "::warning::无 apt-get 或无提权方式，跳过 GTK4/WebKitGTK 安装（cdn-ip-pref-linux-* 将缺席）"
-fi
-
 if check_deps; then
   echo "构建依赖已就绪（libc 头文件 / pkg-config / openssl / aarch64 叉编工具链）跳过安装"
   exit 0
@@ -127,8 +91,11 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
-$SUDO apt-get update -qq || echo "::warning::apt-get update 失败，继续尝试安装"
-$SUDO apt-get install -y -qq --no-install-recommends libc6-dev pkg-config libssl-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross || {
+# 带锁超时：GitHub 的 ubuntu 镜像开机时 unattended-upgrades 会持有 dpkg 锁，
+# 不带超时的 apt 会无限等锁；-qq 又把 "Waiting for cache lock" 吞掉，
+# 于是日志完全静止、job 挂到超时（实测 run 53106505515 的 build(amd64)）。
+$SUDO apt-get update -qq -o DPkg::Lock::Timeout=120 || echo "::warning::apt-get update 失败，继续尝试安装"
+$SUDO apt-get install -y -qq -o DPkg::Lock::Timeout=120 --no-install-recommends libc6-dev pkg-config libssl-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross || {
   echo "::warning::构建依赖安装失败。将依赖 CGO_ENABLED=0 降级构建（cargo 侧可能仍失败）"
   exit 0
 }
