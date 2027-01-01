@@ -125,8 +125,16 @@ func SelectWindowsInterface(routes []WinRoute) *Outbound {
 	return &Outbound{Interface: best.Alias, Index: best.Index}
 }
 
+// powershell prefers PowerShell 7 (pwsh) and falls back to Windows PowerShell.
+// The UTF-8 output encoding prefix keeps Chinese interface aliases readable on
+// legacy Windows PowerShell 5.1, whose default stdout code page is GBK.
 func powershell(cmd string) (string, error) {
-	out, err := exec.Command("powershell", "-NoProfile", "-Command", cmd).Output()
+	bin, err := exec.LookPath("pwsh")
+	if err != nil {
+		bin = "powershell"
+	}
+	full := "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + cmd
+	out, err := exec.Command(bin, "-NoProfile", "-NonInteractive", "-Command", full).Output()
 	if err != nil {
 		return "", err
 	}

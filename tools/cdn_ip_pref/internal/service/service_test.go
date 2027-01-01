@@ -228,7 +228,11 @@ func TestWriteFailureAndRollback(t *testing.T) {
 	cfg.DownloadTest = false
 	p := &fakeProber{}
 	svc := newTestService(t, cfg, p, "127.0.0.1 localhost\n")
-	svc.BackupPath = "/proc/cdn-ip-pref-test/backup"
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.BackupPath = filepath.Join(blocker, "backup")
 	res := svc.Run(false, false)
 	if res.OK {
 		t.Fatal("should fail backup")

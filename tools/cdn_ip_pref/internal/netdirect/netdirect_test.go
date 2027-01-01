@@ -2,6 +2,7 @@ package netdirect
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,8 +44,10 @@ func TestWindowsSelectionAndOption(t *testing.T) {
 }
 
 func TestResolveOutbound(t *testing.T) {
-	if _, err := ResolveOutbound("lo", "linux"); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "linux" {
+		if _, err := ResolveOutbound("lo", "linux"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := ResolveOutbound("", "darwin"); err == nil {
 		t.Fatal("darwin should error")

@@ -153,8 +153,11 @@ function applyState(st: State) {
   renderResult(st.result);
   $("log").textContent = st.log || "暂无日志";
   if (st.running) setBusy(true);
-  else if (st.lastError && !st.lastOk) setStatus(`上次失败：${st.lastError}`, "err");
-  else setStatus("就绪", "ok");
+  else {
+    setBusy(false);
+    if (st.lastError && !st.lastOk) setStatus(`上次失败：${st.lastError}`, "err");
+    else setStatus("就绪", "ok");
+  }
 }
 
 async function loadState() {
@@ -232,11 +235,18 @@ Events.On("cdn:progress", (ev: any) => {
   const data: ProgressData = ev?.data ?? ev ?? {};
   renderProgress(data);
   if (data.stage === "准备") setBusy(true);
+  else if (data.stage === "失败") setBusy(false);
+  else if ((data.stage === "完成" || data.stage === "回滚") && Number(data.percent || 0) >= 100) setBusy(false);
+  else if (data.stage === "回滚") setBusy(true);
 });
 
 Events.On("cdn:report", async (ev: any) => {
   const data = ev?.data ?? ev ?? {};
+  setBusy(false);
   if (data.report) $("log").textContent = `${data.report}\n\n${$("log").textContent}`.slice(0, 64 * 1024);
+  try {
+    await loadState();
+  } catch (_) { /* ignore */ }
 });
 
 $("save").addEventListener("click", save);
