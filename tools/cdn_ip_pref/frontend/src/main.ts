@@ -142,7 +142,7 @@ function renderHosts(st: State) {
     ipEl.className = mapped ? "host-ip" : "host-ip unmapped";
     ipEl.textContent = mapped || "—";
     const stateEl = document.createElement("span");
-    stateEl.className = `badge ${mapped ? "switch" : "keep"} host-state`;
+    stateEl.className = `badge ${mapped ? "badge-switch" : "badge-keep"} host-state`;
     stateEl.textContent = mapped ? "已生效" : "未写入";
     row.append(domainEl, arrow, ipEl, stateEl);
     box.appendChild(row);
@@ -214,7 +214,7 @@ function renderDecisionTable(res: RunResult | null | undefined) {
       const td = document.createElement("td");
       if (i === 1) {
         const badge = document.createElement("span");
-        badge.className = `badge ${d.action}`;
+        badge.className = `badge badge-${d.action}`;
         badge.textContent = ACTION_LABELS[d.action] || d.action;
         td.appendChild(badge);
       } else {
