@@ -5,13 +5,10 @@ import (
 	"log"
 	"os"
 	"runtime"
-	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/icons"
-
-	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/config"
 )
 
 //go:embed all:frontend/dist
@@ -21,6 +18,15 @@ var assets embed.FS
 var trayIcon []byte
 
 func main() {
+	background := false
+	for _, arg := range os.Args[1:] {
+		switch arg {
+		case "--scheduled-apply":
+			os.Exit(handleScheduledApply(os.Args))
+		case "--background":
+			background = true
+		}
+	}
 	if code := handleElevatedArgs(os.Args); code >= 0 {
 		os.Exit(code)
 	}
@@ -46,6 +52,7 @@ func main() {
 		Height:           760,
 		MinWidth:         760,
 		MinHeight:        520,
+		Hidden:           background,
 		BackgroundColour: application.NewRGB(15, 20, 28),
 		URL:              "/",
 		Windows: application.WindowsWindow{
@@ -97,29 +104,6 @@ func main() {
 		window.Show()
 		window.Focus()
 	})
-
-	// Auto-update scheduler: reloads config every 5 seconds so interval edits take effect.
-	go func() {
-		var lastRun time.Time
-		for {
-			cfg, err := config.Load(appSvc.GetConfigPath())
-			if err == nil && cfg.AutoIntervalHours > 0 {
-				wait := time.Duration(cfg.AutoIntervalHours * float64(time.Hour))
-				if lastRun.IsZero() {
-					lastRun = time.Now()
-				}
-				if time.Since(lastRun) >= wait {
-					if !appSvc.Running() {
-						_, _ = appSvc.Apply()
-					}
-					lastRun = time.Now()
-				}
-			} else if cfg.AutoIntervalHours <= 0 {
-				lastRun = time.Time{}
-			}
-			time.Sleep(5 * time.Second)
-		}
-	}()
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

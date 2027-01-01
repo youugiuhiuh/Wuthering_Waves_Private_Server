@@ -12,12 +12,12 @@ import (
 
 func platformElevated() bool { return os.Geteuid() == 0 }
 
-func platformLaunchElevated(exe, payloadPath, resultPath string) error {
+func platformLaunchElevated(exe, mode, payloadPath, resultPath string) error {
 	pkexec, err := exec.LookPath("pkexec")
 	if err != nil {
 		return fmt.Errorf("pkexec not found; run as root/sudo or install polkit: %w", err)
 	}
-	cmd := exec.Command(pkexec, exe, "--elevated-apply", payloadPath, resultPath)
+	cmd := exec.Command(pkexec, exe, mode, payloadPath, resultPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.Stdout = &stderr

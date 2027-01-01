@@ -195,6 +195,13 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 		a.running = false
 		a.mu.Unlock()
 	}()
+	release, err := acquireRunLock(a.configDir)
+	if err != nil {
+		res := service.RunResult{OK: false, Error: err.Error(), DryRun: dryRun}
+		a.finish(res)
+		return res, nil
+	}
+	defer release()
 	cfg, err := a.loadConfig()
 	if err != nil {
 		res := service.RunResult{OK: false, Error: err.Error(), DryRun: dryRun}
@@ -297,6 +304,12 @@ func (a *AppService) Rollback() error {
 		a.running = false
 		a.mu.Unlock()
 	}()
+	release, err := acquireRunLock(a.configDir)
+	if err != nil {
+		a.emitProgress(service.Progress{Stage: "失败", Percent: 100, Message: err.Error()})
+		return err
+	}
+	defer release()
 	a.emitProgress(service.Progress{Stage: "回滚", Percent: 50, Message: "请求管理员权限恢复 hosts"})
 	action := elevate.Action{
 		Mode:       "rollback",

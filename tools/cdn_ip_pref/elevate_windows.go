@@ -18,7 +18,7 @@ func platformElevated() bool {
 var shell32 = syscall.NewLazyDLL("shell32.dll")
 var procShellExecuteW = shell32.NewProc("ShellExecuteW")
 
-func platformLaunchElevated(exe, payloadPath, resultPath string) error {
+func platformLaunchElevated(exe, mode, payloadPath, resultPath string) error {
 	verb, err := syscall.UTF16PtrFromString("runas")
 	if err != nil {
 		return err
@@ -27,7 +27,7 @@ func platformLaunchElevated(exe, payloadPath, resultPath string) error {
 	if err != nil {
 		return err
 	}
-	paramsStr := fmt.Sprintf("--elevated-apply \"%s\" \"%s\"", payloadPath, resultPath)
+	paramsStr := fmt.Sprintf("%s \"%s\" \"%s\"", mode, payloadPath, resultPath)
 	params, err := syscall.UTF16PtrFromString(paramsStr)
 	if err != nil {
 		return err

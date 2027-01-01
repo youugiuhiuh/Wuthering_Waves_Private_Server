@@ -315,6 +315,15 @@ async function save() {
     await loadState();
   } catch (err) {
     showConfigError(String(err));
+    return;
+  }
+  $("schedulerMsg").textContent = "";
+  try {
+    await AppService.SyncSchedule();
+    await refreshScheduler();
+  } catch (err) {
+    showConfigError(String(err));
+    $("schedulerMsg").textContent = `定时任务授权失败：${String(err)}`;
   }
 }
 
@@ -348,6 +357,80 @@ async function runTask(kind: "dry" | "apply" | "rollback") {
   }
 }
 
+function renderSchedulerStatus(st: any) {
+  const auto = $<HTMLInputElement>("autostart");
+  auto.checked = Boolean(st?.autostartEnabled);
+  auto.disabled = !st?.autostartSupported;
+  $("autostartDetail").textContent = st?.autostartDetail || "";
+  const box = $("schedulerStatus");
+  box.textContent = "";
+  const addRow = (label: string, value: string) => {
+    const row = document.createElement("div");
+    row.className = "sched-row";
+    const l = document.createElement("span");
+    l.className = "sched-label";
+    l.textContent = label;
+    const v = document.createElement("span");
+    v.className = "sched-value";
+    v.textContent = value;
+    row.append(l, v);
+    box.appendChild(row);
+  };
+  if (!st?.taskSupported) {
+    addRow("后台定时任务", "当前平台不支持");
+    return;
+  }
+  const interval = Number(st.taskIntervalHours || 0);
+  const intervalText = interval > 0 ? `每 ${Number(interval.toFixed(3))} 小时` : "未设置间隔";
+  addRow("后台定时任务", st.taskInstalled
+    ? `已安装（${st.taskState || "就绪"}，${intervalText}）`
+    : "未安装（设置自动更新间隔 > 0 并保存后安装）");
+  let copyState = "不存在";
+  if (st.protectedCopyExists) copyState = st.protectedCopyMatches ? "已同步" : "与当前 exe 不一致，建议同步";
+  addRow("受保护副本", `${st.protectedExe || "—"}（${copyState}）`);
+  addRow("下次计划运行", st.nextRunAt || "—");
+  addRow("上次定时运行", st.taskLastRunAt ? `${st.taskLastRunAt}${st.taskLastResult ? `（结果 ${st.taskLastResult}）` : ""}` : "—");
+}
+
+async function refreshScheduler() {
+  try {
+    const st = await AppService.GetSchedulerStatus();
+    renderSchedulerStatus(st);
+  } catch (err) {
+    $("schedulerStatus").textContent = `检测失败：${String(err)}`;
+  }
+}
+
+function setupSchedulerControls() {
+  $<HTMLInputElement>("autostart").addEventListener("change", async (ev) => {
+    const el = ev.target as HTMLInputElement;
+    const desired = el.checked;
+    el.disabled = true;
+    try {
+      await AppService.SetAutostart(desired);
+      $("schedulerMsg").textContent = desired ? "已注册开机自启动" : "已关闭开机自启动";
+    } catch (err) {
+      el.checked = !desired;
+      $("schedulerMsg").textContent = `设置开机自启动失败：${String(err)}`;
+    } finally {
+      await refreshScheduler();
+    }
+  });
+  $("syncCopy").addEventListener("click", async () => {
+    $("schedulerMsg").textContent = "正在请求系统授权并同步受保护副本…";
+    try {
+      await AppService.SyncProtectedCopy();
+      $("schedulerMsg").textContent = "受保护副本已同步";
+    } catch (err) {
+      $("schedulerMsg").textContent = `同步失败：${String(err)}`;
+    }
+    await refreshScheduler();
+  });
+  $("refreshScheduler").addEventListener("click", () => {
+    void refreshScheduler();
+  });
+}
+
 function setupTabs() {
   const entries = [
     { tab: $<HTMLButtonElement>("tab-results"), panel: $("panel-results") },
@@ -361,6 +444,7 @@ function setupTabs() {
       entry.panel.classList.toggle("hidden", !selected);
       if (selected && focus) entry.tab.focus();
     });
+    if (index === 1) void refreshScheduler();
   };
   entries.forEach((entry, i) => {
     entry.tab.addEventListener("click", () => select(i));
@@ -441,6 +525,7 @@ Events.On("cdn:report", async (ev: any) => {
 
 setupTabs();
 setupPathActions();
+setupSchedulerControls();
 $("save").addEventListener("click", save);
 $("dryRun").addEventListener("click", () => runTask("dry"));
 $("apply").addEventListener("click", () => runTask("apply"));
@@ -448,3 +533,4 @@ $("rollback").addEventListener("click", () => runTask("rollback"));
 $("refresh").addEventListener("click", loadState);
 
 loadState();
+void refreshScheduler();

@@ -258,6 +258,30 @@
             <textarea id="ip_ranges" name="ip_ranges" rows="6" spellcheck="false" autocomplete="off"></textarea>
           </details>
         </section>
+
+        <section class="panel scheduler-panel" aria-labelledby="scheduler-title">
+          <div class="panel-head">
+            <div>
+              <h2 id="scheduler-title">启动与定时</h2>
+              <p class="hint">开机自启动仅启动托盘界面；后台定时优选由系统调度器以高权限单次执行</p>
+            </div>
+          </div>
+          <div class="scheduler-options">
+            <label class="switch" title="登录后延迟 15 秒启动到托盘">
+              <input class="switch-input" id="autostart" type="checkbox" />
+              <span class="switch-track" aria-hidden="true"></span>
+              <span class="switch-text">开机自启动（托盘）</span>
+            </label>
+            <span class="hint" id="autostartDetail"></span>
+          </div>
+          <div class="scheduler-status" id="schedulerStatus">正在检测定时任务…</div>
+          <div class="scheduler-actions">
+            <button id="syncCopy" type="button">同步受保护副本</button>
+            <button id="refreshScheduler" class="ghost" type="button">刷新任务状态</button>
+          </div>
+          <p class="hint scheduler-msg" id="schedulerMsg" role="status" aria-live="polite"></p>
+          <p class="hint">开启或修改「自动更新」间隔并保存配置、同步受保护副本时，会请求一次 UAC / pkexec 授权；授权成功后定时执行不再弹窗。</p>
+        </section>
       </div>
     </main>
   </div>
