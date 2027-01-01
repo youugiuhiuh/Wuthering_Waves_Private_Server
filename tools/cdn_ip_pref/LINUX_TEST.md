@@ -2,7 +2,7 @@
 
 对应代码：`tools/cdn_ip_pref`（scheduler_linux.go / headless.go / runlock.go / elevate_linux.go / frontend）
 
-> 状态说明：Windows 已实机验证；Linux 分支目前通过交叉编译（`GOOS=linux CGO_ENABLED=0 go build -tags 'production purego'`）与 `go test ./...`，**尚未在真实 Linux 桌面/systemd 上运行验证**。本清单覆盖 Linux 的开机自启动（XDG autostart）与后台定时优选（systemd timer）。
+> 状态说明：Windows 已实机验证；Linux 分支已通过交叉编译（`GOOS=linux CGO_ENABLED=0 go build -tags 'production purego'`）、`go test ./...`，以及 **2027-01-01 在 Ubuntu 26.10 / GNOME Wayland / systemd 261 上的实机验证**（详见下文各条实测备注）。GUI 点击类流程（注销重登、pkexec 取消授权、托盘交互）与「重启不登录桌面」项仍需人工复核。本清单覆盖 Linux 的开机自启动（XDG autostart）与后台定时优选（systemd timer）。
 
 ## 1. 环境与构建
 
@@ -88,6 +88,7 @@
   预期：
   - service：`Type=oneshot`，`ExecStart=/usr/local/libexec/cdn-ip-pref/cdn-ip-pref --scheduled-apply --config "<用户配置路径>"`，含 `NoNewPrivileges=yes`、`PrivateTmp=yes`、`ProtectSystem=strict`、`ProtectHome=read-only`、`ReadWritePaths=/etc <配置目录>`；
   - timer：`OnBootSec=2min`、`OnUnitActiveSec=<N>min`（0.5h → 30min，1h → 60min）、`AccuracySec=1min`、`Persistent=true`、`Unit=cdn-ip-pref-apply.service`；
+    - 实测备注：`Persistent=true` 会让 timer 在 `enable`/`restart` 的瞬间补跑一次服务（首次安装即触发一次完整探测，约 1.5 分钟），不是等到 `OnBootSec`；
   - 单元文件 `root:root 644`，verify 无报错。
 - [ ] 检查启用状态：
   ```bash
@@ -126,6 +127,7 @@
   预期已存在的日志/备份所有者为当前登录用户（不是 root）。
 - [ ] 连续触发两次受管写入不产生异常，hosts 受管区块幂等、无重复块。
 - [ ] 配置路径含空格/中文（必要时临时用 `CDN_IP_PREF_CONFIG` 或修改用户目录测试）：systemd `ExecStart` 引号解析正确，服务可启动且日志路径正确。
+  - 实测备注：待测配置目录必须放在 `$HOME` 下，不要放 `/tmp` —— unit 有 `PrivateTmp=yes`，服务进程看不到宿主 `/tmp`；`CDN_IP_PREF_CONFIG` 环境变量对 systemd unit 也不生效（只能通过 `--config` 传）。
 
 ### 3.3 无界面模式与锁
 
@@ -134,6 +136,7 @@
   bin/cdn-ip-pref --scheduled-apply --config "$HOME/.config/cdn-ip-pref/config.json"; echo "exit=$?"
   ```
   预期退出码 1，日志追加 `FAILED: ...`，不会创建/覆盖 hosts。
+  - 实测备注：该退出码只在**确实需要改写 hosts** 时出现。若本次决策全为 `keep` 且渲染结果与现有 `/etc/hosts` 逐字节相同（`WriteHosts` 提前返回），非 root 也会 **exit 0** 并在日志写 `applied: ...`。要复现失败路径，可用一份含新域名的配置（新增条目必须写入 hosts）。
 - [ ] 以 root 手动运行（验证无界面模式完整流程）：
   ```bash
   sudo /usr/local/libexec/cdn-ip-pref/cdn-ip-pref --scheduled-apply --config "$HOME/.config/cdn-ip-pref/config.json"; echo "exit=$?"
