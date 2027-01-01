@@ -155,6 +155,9 @@ func (a *AppService) GetState() State {
 		LastRunAt:    lastRunAt,
 		HostsEntries: readManagedHosts(),
 	}
+	if fromLog := lastRunFromLog(a.logPath()); fromLog != "" {
+		state.LastRunAt = fromLog
+	}
 	cfg, err := a.loadConfig()
 	if err != nil {
 		state.Config = config.Sample()
@@ -186,7 +189,7 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
-		return service.RunResult{}, errors.New("已有一次运行正在进行中")
+		return service.RunResult{}, ErrRunInProgress
 	}
 	a.running = true
 	a.mu.Unlock()
@@ -197,6 +200,9 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	}()
 	release, err := acquireRunLock(a.configDir)
 	if err != nil {
+		if errors.Is(err, ErrRunInProgress) {
+			return service.RunResult{}, ErrRunInProgress
+		}
 		res := service.RunResult{OK: false, Error: err.Error(), DryRun: dryRun}
 		a.finish(res)
 		return res, nil
@@ -295,7 +301,7 @@ func (a *AppService) Rollback() error {
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
-		return errors.New("已有一次运行正在进行中")
+		return ErrRunInProgress
 	}
 	a.running = true
 	a.mu.Unlock()
@@ -306,6 +312,9 @@ func (a *AppService) Rollback() error {
 	}()
 	release, err := acquireRunLock(a.configDir)
 	if err != nil {
+		if errors.Is(err, ErrRunInProgress) {
+			return ErrRunInProgress
+		}
 		a.emitProgress(service.Progress{Stage: "失败", Percent: 100, Message: err.Error()})
 		return err
 	}
@@ -344,6 +353,11 @@ func (a *AppService) Running() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.running
+}
+
+// IsBackgroundRunning reports whether a scheduled/headless process holds the run lock.
+func (a *AppService) IsBackgroundRunning() bool {
+	return backgroundRunActive(a.configDir)
 }
 
 // RevealPath opens the containing folder with the given known app path selected.

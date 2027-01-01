@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,9 @@ func handleScheduledApply(args []string) int {
 	}
 	release, err := acquireRunLock(dir)
 	if err != nil {
+		if errors.Is(err, ErrRunInProgress) {
+			appendHeadlessLog(dir, "SKIPPED: another run is already in progress")
+		}
 		fmt.Fprintln(os.Stderr, "cdn-ip-pref: another run is already in progress")
 		return 2
 	}

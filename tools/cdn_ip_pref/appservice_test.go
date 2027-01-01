@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -111,5 +112,37 @@ func TestApplyElevatesOnlyHostsWrite(t *testing.T) {
 	}
 	if _, ok, err := hosts.ReadManagedIP(string(text), "a.example.com"); err != nil || !ok {
 		t.Fatal(ok, err)
+	}
+}
+
+func TestRunConflictDoesNotMarkFailureAndDetectsBackground(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := config.Save(config.Default([]string{"a.example.com"}), cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewAppService(cfgPath)
+	lock := filepath.Join(dir, ".cdn-ip-pref-run.lock")
+	if err := os.WriteFile(lock, []byte("999999 1700000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.IsBackgroundRunning() {
+		t.Fatal("expected background run lock to be detected")
+	}
+	if _, err := svc.Apply(); !errors.Is(err, ErrRunInProgress) {
+		t.Fatalf("expected ErrRunInProgress, got %v", err)
+	}
+	if err := svc.Rollback(); !errors.Is(err, ErrRunInProgress) {
+		t.Fatalf("expected Rollback ErrRunInProgress, got %v", err)
+	}
+	st := svc.GetState()
+	if st.LastError != "" || st.Result != nil {
+		t.Fatalf("conflict must not pollute failure state: %+v", st)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if svc.IsBackgroundRunning() {
+		t.Fatal("lock removal should clear background state")
 	}
 }

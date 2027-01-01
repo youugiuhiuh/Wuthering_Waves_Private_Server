@@ -25,28 +25,46 @@ interface ProgressData {
   total?: number;
 }
 
+let ownBusy = false;
+let backgroundRunning = false;
+
 function setStatus(text: string, cls = "") {
   const el = $("status");
   el.textContent = text;
   el.className = `pill ${cls}`.trim();
 }
 
-function setBusy(busy: boolean) {
+function updateBusyUI() {
+  const busy = ownBusy || backgroundRunning;
   $<HTMLButtonElement>("dryRun").disabled = busy;
   $<HTMLButtonElement>("apply").disabled = busy;
   $<HTMLButtonElement>("rollback").disabled = busy;
-  if (busy) setStatus("正在运行…", "busy");
+  if (ownBusy) setStatus("正在运行…", "busy");
+  else if (backgroundRunning) setStatus("后台定时任务运行中…", "busy");
   else setStatus("就绪", "ok");
 }
 
-function showConfigError(msg: string) {
+function setBusy(busy: boolean) {
+  ownBusy = busy;
+  updateBusyUI();
+}
+
+function showConfigError(msg: string, kind: "error" | "info" = "error") {
   const el = $("configError");
   if (msg) {
     el.textContent = msg;
-    el.classList.remove("hidden");
+    el.className = `banner ${kind}`;
+    el.setAttribute("role", kind === "info" ? "status" : "alert");
   } else {
-    el.classList.add("hidden");
+    el.textContent = "";
+    el.className = "banner error hidden";
+    el.setAttribute("role", "alert");
   }
+}
+
+function isRunConflict(err: unknown): boolean {
+  const text = String(err);
+  return text.includes("已有一次运行正在进行中") || text.includes("another run is already in progress");
 }
 
 function renderProgress(p: ProgressData) {
@@ -289,7 +307,8 @@ function applyState(st: State) {
   if (st.running) setBusy(true);
   else {
     setBusy(false);
-    if (st.lastError && !st.lastOk) setStatus(`上次失败：${st.lastError}`, "err");
+    if (backgroundRunning) setStatus("后台定时任务运行中…", "busy");
+    else if (st.lastError && !st.lastOk) setStatus(`上次失败：${st.lastError}`, "err");
     else setStatus("就绪", "ok");
   }
 }
@@ -299,11 +318,28 @@ async function loadState() {
     const st = await AppService.GetState();
     applyState(st);
     if (st.configError) showConfigError(st.configError);
+    else if (backgroundRunning) showConfigError("后台定时任务正在运行，请等待完成后再试", "info");
     else if (st.lastError && !st.lastOk) showConfigError(st.lastError);
   } catch (err) {
     showConfigError(String(err));
     setStatus("加载失败", "err");
   }
+}
+
+async function pollBackgroundRun() {
+  try {
+    const bg = await AppService.IsBackgroundRunning();
+    if (bg !== backgroundRunning) {
+      backgroundRunning = bg;
+      updateBusyUI();
+      if (bg) {
+        showConfigError("后台定时任务正在运行，请等待完成后再试", "info");
+      } else {
+        if ($("configError").classList.contains("info")) showConfigError("");
+        await loadState();
+      }
+    }
+  } catch (_) { /* ignore polling errors */ }
 }
 
 function collectConfig(): any {
@@ -365,8 +401,15 @@ async function runTask(kind: "dry" | "apply" | "rollback") {
       renderProgress({ stage: "回滚", percent: 100, message: "hosts 已从备份恢复" });
     }
   } catch (err) {
-    showConfigError(String(err));
-    renderProgress({ stage: "失败", percent: 100, message: String(err) });
+    if (isRunConflict(err)) {
+      backgroundRunning = true;
+      updateBusyUI();
+      showConfigError("后台定时任务正在运行，请等待完成后再试", "info");
+      void pollBackgroundRun();
+    } else {
+      showConfigError(String(err));
+      renderProgress({ stage: "失败", percent: 100, message: String(err) });
+    }
   } finally {
     setBusy(false);
     await loadState();
@@ -552,3 +595,7 @@ $("refresh").addEventListener("click", loadState);
 
 loadState();
 void refreshScheduler();
+void pollBackgroundRun();
+setInterval(() => {
+  void pollBackgroundRun();
+}, 1500);

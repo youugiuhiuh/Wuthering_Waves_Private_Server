@@ -356,6 +356,7 @@ input:focus-visible, textarea:focus-visible, summary:focus-visible, button:focus
 
 .banner { padding: 11px 14px; border-radius: 6px; font-size: 13px; }
 .banner.error { background: var(--banner-error-bg); border: 1px solid var(--banner-error-border); color: var(--banner-error-text); }
+.banner.info { background: var(--busy-bg); border: 1px solid var(--busy-border); color: var(--busy-text); }
 .hidden { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
