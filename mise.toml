@@ -5,3 +5,7 @@ upx = "latest"
 go = "1.27.5"
 "go:mvdan.cc/garble" = "v0.18.0"
 cmake = "latest"
+# cdn_ip_pref（Wails v3 桌面工具）的发布构建需要 node/npm 与 wails3 CLI。
+# 与其余工具一样只能来自 mise，保证 GitHub / Forgejo / 本地一致。
+node = "latest"
+"go:github.com/wailsapp/wails/v3/cmd/wails3" = "v3.2.0"

@@ -38,8 +38,13 @@ Recommended environment:
 
 Every release asset is architecture-qualified — there is no bare `installer`
 or `aegis`: `installer-linux-amd64`, `installer-linux-arm64`,
-`aegis-linux-amd64`, `aegis-linux-arm64`. Always pick the one matching
-`uname -m`; the wrong one fails with `Exec format error`.
+`aegis-linux-amd64`, `aegis-linux-arm64`, `cdn-ip-pref-linux-amd64`,
+`cdn-ip-pref-linux-arm64`, `cdn-ip-pref-windows-amd64.exe`. Always pick the
+one matching `uname -m`; the wrong one fails with `Exec format error`.
+
+`cdn-ip-pref` is the desktop tool (`tools/cdn_ip_pref`, Wails v3): it prefers
+Cloudflare edge IPs and writes the result into `/etc/hosts`. The Windows
+asset is a single-file executable (WebView2 is the only system dependency).
 
 Install with:
 

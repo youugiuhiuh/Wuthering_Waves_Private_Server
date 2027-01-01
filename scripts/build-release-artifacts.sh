@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 构建发布产物：dist/aegis-linux-<arch> 与 dist/installer-linux-<arch>。
+# 构建发布产物：dist/aegis-linux-<arch>、dist/installer-linux-<arch>，
+# 以及 cdn_ip_pref 桌面工具的 dist/cdn-ip-pref-linux-<arch> 与
+# dist/cdn-ip-pref-windows-amd64.exe（后者只能上游原生/amd64，见下文）。
 #
 # 架构清单与编译基线只有这一份真源：CI 的 build job 每个 matrix 腿调一次
 # （`... amd64` / `... arm64`），publish 的回退重建调不带参数（两个都建）。
@@ -109,6 +111,54 @@ build_arch() {
   fi
 }
 
+# ── cdn-ip-pref（Wails v3 桌面工具） ──────────────────────────────────
+# 与上面两个产物不同，它不能无脑交叉：
+#   Linux   = CGO + GTK4 + WebKitGTK 的原生构建，跨架构没有目标 sysroot，
+#           因此 host != arch 时只能跳过（CI 靠 ubuntu-26.04-arm 原生腿）。
+#   Windows = 单文件 exe，CGO_ENABLED=0 纯 Go 交叉，不需要 mingw / NSIS，
+#           任意 amd64 host 都能产（GOARCH 固定 amd64，不跟随 host）。
+# 工具链（node / wails3）来自 mise.toml，系统库来自 ensure-build-deps.sh。
+# 缺工具链时只警告并跳过：不能因为桌面工具而弄挂 aegis/installer 的主产物。
+CDN_DIR="$ROOT/tools/cdn_ip_pref"
+CDN_SLUG="cdn-ip-pref"
+
+cdn_toolchain_ok() {
+  command -v wails3 >/dev/null 2>&1 && command -v npm >/dev/null 2>&1
+}
+
+build_cdn_ip_pref_linux() {
+  local arch="$1"
+  local out="$DIST/$CDN_SLUG-linux-$arch"
+  if [ "$(host_arch)" != "$arch" ]; then
+    echo "::warning::跳过 $CDN_SLUG-linux-$arch（需要原生 GTK4/WebKitGTK，无法交叉构建）"
+    return 0
+  fi
+  if ! cdn_toolchain_ok; then
+    echo "::warning::缺 wails3 或 npm，跳过 $CDN_SLUG-linux-$arch"
+    return 0
+  fi
+  echo "==> 构建 $CDN_SLUG-linux-$arch (原生)"
+  (cd "$CDN_DIR" && go test ./... && wails3 build)
+  cp "$CDN_DIR/bin/cdn-ip-pref" "$out"
+  chmod +x "$out"
+}
+
+build_cdn_ip_pref_windows() {
+  local out="$DIST/$CDN_SLUG-windows-amd64.exe"
+  if [ "$(host_arch)" != "amd64" ]; then
+    echo "::warning::跳过 $CDN_SLUG-windows-amd64.exe（只在 amd64 host 上交叉构建）"
+    return 0
+  fi
+  if ! cdn_toolchain_ok; then
+    echo "::warning::缺 wails3 或 npm，跳过 $CDN_SLUG-windows-amd64.exe"
+    return 0
+  fi
+  echo "==> 构建 $CDN_SLUG-windows-amd64.exe (纯 Go 交叉，CGO_ENABLED=0)"
+  # 不带 go test：与 Linux 腿同一份代码，测试只需跑一次。
+  (cd "$CDN_DIR" && wails3 build GOOS=windows)
+  cp "$CDN_DIR/bin/cdn-ip-pref.exe" "$out"
+}
+
 # rustup 管理的工具链不会自带交叉 std。
 # mise 的 rust 插件用 rustup-init 装，rustup 通常在 mise shims 或 ~/.cargo/bin；
 # 两处都找不到时不能静默继续，否则交叉构建会在链接阶段报个无关的错。
@@ -136,11 +186,14 @@ wanted() {
 if wanted amd64; then
   add_target x86_64-unknown-linux-gnu
   build_arch amd64 x86_64-unknown-linux-gnu amd64 "$X86_BASELINE_CFLAGS" ""
+  build_cdn_ip_pref_linux amd64
+  build_cdn_ip_pref_windows
 fi
 
 if wanted arm64; then
   add_target aarch64-unknown-linux-gnu
   build_arch arm64 aarch64-unknown-linux-gnu arm64 "$ARM64_BASELINE_CFLAGS" aarch64-linux-gnu-gcc
+  build_cdn_ip_pref_linux arm64
 fi
 
 ls -lh "$DIST"
