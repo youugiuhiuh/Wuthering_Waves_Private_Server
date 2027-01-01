@@ -239,6 +239,32 @@ func ReadManagedIP(text, domain string) (string, bool, error) {
 	return "", false, nil
 }
 
+// ReadManagedEntries returns all domain -> IPv4 entries inside the managed block.
+func ReadManagedEntries(text string) (map[string]string, error) {
+	lines := splitLines(text)
+	_, block, err := stripBlockLines(lines)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, line := range block {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		parts := strings.Fields(s)
+		if len(parts) != 2 {
+			return nil, errf("invalid managed hosts line: %q", line)
+		}
+		ip := net.ParseIP(parts[0])
+		if ip == nil || ip.To4() == nil {
+			return nil, errf("invalid IPv4 in managed block: %s", parts[0])
+		}
+		out[strings.ToLower(parts[1])] = parts[0]
+	}
+	return out, nil
+}
+
 func BackupHosts(hostsPath, backupPath string) error {
 	if err := os.MkdirAll(filepath.Dir(backupPath), 0o755); err != nil {
 		return err

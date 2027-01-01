@@ -117,6 +117,9 @@ func TestNormalFlowWritesHosts(t *testing.T) {
 	if !res.OK || res.Entries["a.example.com"] == "" {
 		t.Fatalf("res=%+v", res)
 	}
+	if len(res.Decisions) != 1 || res.Decisions[0].Colo != "HKG" || res.Decisions[0].SpeedMBps <= 0 {
+		t.Fatalf("decision meta missing: %+v", res.Decisions)
+	}
 	raw, _ := os.ReadFile(svc.HostsPath)
 	if !strings.Contains(string(raw), "a.example.com") {
 		t.Fatal(string(raw))

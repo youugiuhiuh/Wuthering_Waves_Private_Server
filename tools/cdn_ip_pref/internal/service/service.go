@@ -26,6 +26,8 @@ type Decision struct {
 	BaselineIP  string   `json:"baseline_ip"`
 	BaselineMs  *float64 `json:"baseline_ms"`
 	CandidateMs float64  `json:"candidate_ms"`
+	Colo        string   `json:"colo"`
+	SpeedMBps   float64  `json:"speed_mbps"`
 	Note        string   `json:"note"`
 }
 
@@ -402,6 +404,27 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 		n = len(ranked)
 	}
 	top := ranked[:n]
+	type candMeta struct {
+		colo  string
+		speed float64
+	}
+	meta := make(map[string]candMeta, len(ranked))
+	for i, c := range ranked {
+		m := candMeta{colo: c.Colo}
+		if i < len(speeds) {
+			m.speed = speeds[i]
+		}
+		meta[c.IP] = m
+	}
+	withMeta := func(d Decision, ip string) Decision {
+		if ip != "" {
+			if m, ok := meta[ip]; ok {
+				d.Colo = m.colo
+				d.SpeedMBps = m.speed
+			}
+		}
+		return d
+	}
 	type usableItem struct {
 		cand selector.Candidate
 		ms   float64
@@ -483,11 +506,11 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 	}
 	if oldIP != "" && best.cand.IP == oldIP {
 		ipCopy := best.cand.IP
-		return Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: oldIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "already best"}, false, nil, nil
+		return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: oldIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "already best"}, ipCopy), false, nil, nil
 	}
 	if baselineRateLimited {
 		ipCopy := best.cand.IP
-		return Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline 429; keep old"}, false, nil, nil
+		return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline 429; keep old"}, ipCopy), false, nil, nil
 	}
 	switchNow := selector.ShouldSwitch(baselineMs, bestMs, s.Config.MinImprovementPct, s.Config.MinImprovementMs)
 	if switchNow && baselineMs != nil && baselineIP != "" {
@@ -514,9 +537,9 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 	}
 	ipCopy := best.cand.IP
 	if switchNow {
-		return Decision{Domain: domain, Action: "switch", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs}, true, &ipCopy, nil
+		return withMeta(Decision{Domain: domain, Action: "switch", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs}, ipCopy), true, &ipCopy, nil
 	}
-	return Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline not beaten by threshold"}, false, nil, nil
+	return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline not beaten by threshold"}, ipCopy), false, nil, nil
 }
 
 func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {

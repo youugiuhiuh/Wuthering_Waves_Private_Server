@@ -115,3 +115,21 @@ func TestWriteBOM(t *testing.T) {
 		t.Fatal("bom lost")
 	}
 }
+
+func TestReadManagedEntries(t *testing.T) {
+	text := ReplaceBlock("127.0.0.1 localhost\n", map[string]string{
+		"b.example.com": "203.0.113.2",
+		"a.example.com": "203.0.113.1",
+	}, "")
+	got, err := ReadManagedEntries(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["a.example.com"] != "203.0.113.1" || got["b.example.com"] != "203.0.113.2" {
+		t.Fatalf("got %v", got)
+	}
+	empty, err := ReadManagedEntries("127.0.0.1 localhost\n")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty=%v err=%v", empty, err)
+	}
+}

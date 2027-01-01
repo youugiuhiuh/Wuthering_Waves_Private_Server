@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ type State struct {
 	Version       string             `json:"version"`
 	Outbound      string             `json:"outbound"`
 	OutboundError string             `json:"outboundError"`
+	LastRunAt     string             `json:"lastRunAt"`
+	HostsEntries  map[string]string  `json:"hostsEntries"`
 	Progress      service.Progress   `json:"progress"`
 	Result        *service.RunResult `json:"result"`
 }
@@ -45,6 +48,7 @@ type AppService struct {
 	report      string
 	lastOK      bool
 	lastError   string
+	lastRunAt   string
 	app         *application.App
 	serviceFunc func(cfg config.Config, dir string) *service.Service
 	progress    service.Progress
@@ -65,7 +69,7 @@ func NewAppService(configPath string) *AppService {
 		_ = os.MkdirAll(dir, 0o755)
 		_ = config.Init(configPath)
 	}
-	return &AppService{
+	svc := &AppService{
 		configPath: configPath,
 		configDir:  dir,
 		progress:   service.Progress{Stage: "就绪", Percent: 0, Message: "等待运行"},
@@ -75,6 +79,8 @@ func NewAppService(configPath string) *AppService {
 			return service.NewService(cfg, dir)
 		},
 	}
+	svc.lastRunAt = lastRunFromLog(svc.logPath())
+	return svc
 }
 
 func (a *AppService) logPath() string { return filepath.Join(a.configDir, "cdn-ip-pref.log") }
@@ -126,6 +132,7 @@ func (a *AppService) GetState() State {
 	report := a.report
 	lastOK := a.lastOK
 	lastError := a.lastError
+	lastRunAt := a.lastRunAt
 	progress := a.progress
 	var lastResult *service.RunResult
 	if a.result != nil {
@@ -134,17 +141,19 @@ func (a *AppService) GetState() State {
 	}
 	a.mu.Unlock()
 	state := State{
-		Progress:   progress,
-		Result:     lastResult,
-		ConfigPath: a.configPath,
-		HostsPath:  hosts.SystemHostsPath(),
-		BackupPath: filepath.Join(a.configDir, "hosts.backup"),
-		Report:     report,
-		Log:        tailFile(a.logPath(), 64*1024),
-		Running:    running,
-		LastOK:     lastOK,
-		LastError:  lastError,
-		Version:    appVersion,
+		Progress:     progress,
+		Result:       lastResult,
+		ConfigPath:   a.configPath,
+		HostsPath:    hosts.SystemHostsPath(),
+		BackupPath:   filepath.Join(a.configDir, "hosts.backup"),
+		Report:       report,
+		Log:          tailFile(a.logPath(), 64*1024),
+		Running:      running,
+		LastOK:       lastOK,
+		LastError:    lastError,
+		Version:      appVersion,
+		LastRunAt:    lastRunAt,
+		HostsEntries: readManagedHosts(),
 	}
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -246,6 +255,9 @@ func (a *AppService) run(dryRun bool) (service.RunResult, error) {
 	a.result = &copyRes
 	a.mu.Unlock()
 	a.appendLog(report)
+	a.mu.Lock()
+	a.lastRunAt = time.Now().Format("2006-01-02 15:04:05")
+	a.mu.Unlock()
 	if a.app != nil {
 		a.app.Event.Emit("cdn:report", map[string]any{"ok": res.OK, "report": report, "running": false, "result": res})
 	}
@@ -301,6 +313,7 @@ func (a *AppService) Rollback() error {
 	a.mu.Lock()
 	a.lastOK = true
 	a.lastError = ""
+	a.lastRunAt = time.Now().Format("2006-01-02 15:04:05")
 	a.result = nil
 	a.mu.Unlock()
 	a.emitProgress(service.Progress{Stage: "回滚", Percent: 100, Message: msg})
@@ -318,4 +331,67 @@ func (a *AppService) Running() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.running
+}
+
+// RevealPath opens the containing folder with the given known app path selected.
+func (a *AppService) RevealPath(target string) error {
+	if strings.TrimSpace(target) == "" {
+		return errors.New("path must not be empty")
+	}
+	allowed := map[string]bool{
+		filepath.Clean(a.configPath):                               true,
+		filepath.Clean(hosts.SystemHostsPath()):                    true,
+		filepath.Clean(filepath.Join(a.configDir, "hosts.backup")): true,
+		filepath.Clean(a.logPath()):                                true,
+	}
+	clean := filepath.Clean(target)
+	if !allowed[clean] {
+		return errors.New("path is not an application path")
+	}
+	if _, err := os.Stat(clean); err != nil {
+		return err
+	}
+	return revealInFileManager(clean)
+}
+
+func readManagedHosts() map[string]string {
+	raw, err := os.ReadFile(hosts.SystemHostsPath())
+	if err != nil {
+		return map[string]string{}
+	}
+	text, _, err := hosts.DecodeHosts(raw)
+	if err != nil {
+		return map[string]string{}
+	}
+	entries, err := hosts.ReadManagedEntries(text)
+	if err != nil {
+		return map[string]string{}
+	}
+	return entries
+}
+
+func lastRunFromLog(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(raw), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if len(line) < 12 || line[0] != '[' {
+			continue
+		}
+		end := strings.IndexByte(line, ']')
+		if end <= 1 {
+			continue
+		}
+		msg := strings.TrimSpace(line[end+1:])
+		if strings.Contains(msg, "cdn-ip-pref applied:") ||
+			strings.Contains(msg, "cdn-ip-pref dry-run:") ||
+			strings.HasPrefix(msg, "FAILED:") ||
+			strings.Contains(msg, "hosts rolled back") {
+			return line[1:end]
+		}
+	}
+	return ""
 }

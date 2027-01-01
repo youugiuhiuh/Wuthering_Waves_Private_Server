@@ -15,6 +15,7 @@ const fields = [
   "min_improvement_pct", "min_improvement_ms", "auto_interval_hours", "outbound_interface",
 ] as const;
 const boolFields = ["download_test", "require_direct"] as const;
+const mbFields = new Set<string>(["download_bytes", "final_bytes"]);
 
 interface ProgressData {
   stage?: string;
@@ -62,6 +63,90 @@ function renderProgress(p: ProgressData) {
   bar.setAttribute("aria-valuetext", `${stage} ${Math.round(pct)}%`);
   bar.classList.toggle("error", stage === "失败");
   bar.classList.toggle("done", stage === "完成" || stage === "回滚" || (pct >= 100 && stage !== "失败"));
+}
+
+function truncatePath(full: string, max = 36): string {
+  if (!full || full.length <= max) return full;
+  const sep = full.includes("\\") ? "\\" : "/";
+  const parts = full.split(/[\\/]/).filter(Boolean);
+  if (parts.length < 2) return full;
+  const tail = parts.slice(-2).join(sep);
+  const ellipsis = "…";
+  const headBudget = max - tail.length - sep.length * 2 - ellipsis.length;
+  if (headBudget < 4) return `${sep}${ellipsis}${sep}${tail}`;
+  let head = full.slice(0, headBudget);
+  const cut = Math.max(head.lastIndexOf("\\"), head.lastIndexOf("/"));
+  if (cut > 3) head = head.slice(0, cut);
+  head = head.replace(/[\\/]+$/, "");
+  return `${head}${sep}${ellipsis}${sep}${tail}`;
+}
+
+function setPath(id: string, value: string) {
+  const el = $(id);
+  el.dataset.full = value || "";
+  el.textContent = truncatePath(value || "");
+  el.title = value || "";
+}
+
+function renderOverview(st: State) {
+  const decisions = st.result?.decisions ?? [];
+  const primary = decisions.find((d) => Boolean(d.candidate_ip)) ?? decisions[0];
+  const hosts = st.hostsEntries ?? {};
+  const hrefIp = primary?.candidate_ip || Object.values(hosts).find(Boolean) || "";
+  $("bestIp").textContent = hrefIp || "—";
+  if (primary && primary.candidate_ip) {
+    $("bestIpSub").textContent = primary.domain;
+  } else if (hrefIp) {
+    $("bestIpSub").textContent = "来自当前 hosts";
+  } else {
+    $("bestIpSub").textContent = "尚未运行";
+  }
+  $("bestColo").textContent = primary?.colo || "—";
+  $("bestLatency").textContent = primary && primary.candidate_ms > 0 ? `${primary.candidate_ms.toFixed(1)} ms` : "—";
+  const speed = primary?.speed_mbps || 0;
+  if (!primary) {
+    $("bestSpeed").textContent = "—";
+  } else if (speed > 0) {
+    $("bestSpeed").textContent = `${speed.toFixed(2)} MB/s`;
+  } else {
+    $("bestSpeed").textContent = st.config?.download_test ? "—" : "延迟排序";
+  }
+  $("lastRunAt").textContent = st.lastRunAt ? `上次运行：${st.lastRunAt}` : "上次运行：—";
+}
+
+function renderHosts(st: State) {
+  const box = $("hostsView");
+  box.textContent = "";
+  const entries = st.hostsEntries ?? {};
+  const configured = st.config?.domains ?? [];
+  const domains = Array.from(new Set([...configured, ...Object.keys(entries)])).sort();
+  if (domains.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "host-empty";
+    empty.textContent = "尚未配置域名";
+    box.appendChild(empty);
+    return;
+  }
+  for (const domain of domains) {
+    const row = document.createElement("div");
+    row.className = "host-row";
+    const domainEl = document.createElement("code");
+    domainEl.className = "host-domain";
+    domainEl.textContent = domain;
+    const arrow = document.createElement("span");
+    arrow.className = "host-arrow";
+    arrow.textContent = "→";
+    arrow.setAttribute("aria-hidden", "true");
+    const mapped = entries[domain];
+    const ipEl = document.createElement("code");
+    ipEl.className = mapped ? "host-ip" : "host-ip unmapped";
+    ipEl.textContent = mapped || "—";
+    const stateEl = document.createElement("span");
+    stateEl.className = `badge ${mapped ? "switch" : "keep"} host-state`;
+    stateEl.textContent = mapped ? "已生效" : "未写入";
+    row.append(domainEl, arrow, ipEl, stateEl);
+    box.appendChild(row);
+  }
 }
 
 function renderDecisionTable(res: RunResult | null | undefined) {
@@ -133,12 +218,18 @@ function renderResult(res: RunResult | null | undefined) {
   }
 }
 
+function formatMB(bytes: number): string {
+  if (!Number.isFinite(bytes)) return "";
+  const mb = bytes / 1_000_000;
+  return Number.isInteger(mb) ? String(mb) : String(Number(mb.toFixed(3)));
+}
+
 function applyState(st: State) {
   $("version").textContent = `v${st.version}`;
-  $("configPath").textContent = st.configPath;
-  $("hostsPath").textContent = st.hostsPath;
-  $("backupPath").textContent = st.backupPath;
-  $("logPath").textContent = st.configPath.replace(/config\.json$/, "cdn-ip-pref.log");
+  setPath("configPath", st.configPath);
+  setPath("hostsPath", st.hostsPath);
+  setPath("backupPath", st.backupPath);
+  setPath("logPath", st.configPath.replace(/config\.json$/, "cdn-ip-pref.log"));
   $("outbound").textContent = st.outbound || st.outboundError || "未知";
   $("outbound").style.color = st.outboundError ? "var(--outbound-error)" : "";
   showConfigError(st.configError);
@@ -147,11 +238,14 @@ function applyState(st: State) {
   for (const f of fields) {
     const el = $(f) as HTMLInputElement;
     if (f === "outbound_interface") el.value = c[f] ?? "";
+    else if (mbFields.has(f)) el.value = formatMB(Number(c[f] ?? 0));
     else el.value = String(c[f] ?? "");
   }
   for (const f of boolFields) ($(f) as HTMLInputElement).checked = Boolean(c[f]);
   $("ip_ranges").value = (c.ip_ranges ?? []).join("\n");
   if (st.progress) renderProgress(st.progress);
+  renderOverview(st);
+  renderHosts(st);
   renderResult(st.result);
   $("log").textContent = st.log || "暂无日志";
   if (st.running) setBusy(true);
@@ -164,7 +258,10 @@ function applyState(st: State) {
 
 async function loadState() {
   try {
-    applyState(await AppService.GetState());
+    const st = await AppService.GetState();
+    applyState(st);
+    if (st.configError) showConfigError(st.configError);
+    else if (st.lastError && !st.lastOk) showConfigError(st.lastError);
   } catch (err) {
     showConfigError(String(err));
     setStatus("加载失败", "err");
@@ -177,6 +274,7 @@ function collectConfig(): any {
   for (const f of fields) {
     const raw = ($(f) as HTMLInputElement).value.trim();
     if (f === "outbound_interface") cfg[f] = raw;
+    else if (mbFields.has(f)) cfg[f] = Math.round(Number(raw) * 1_000_000);
     else cfg[f] = Number(raw);
   }
   for (const f of boolFields) cfg[f] = ($(f) as HTMLInputElement).checked;
@@ -224,13 +322,81 @@ async function runTask(kind: "dry" | "apply" | "rollback") {
     renderProgress({ stage: "失败", percent: 100, message: String(err) });
   } finally {
     setBusy(false);
-    try {
-      const st = await AppService.GetState();
-      $("log").textContent = st.log || "暂无日志";
-      if (st.configError) showConfigError(st.configError);
-      else if (st.lastError && !st.lastOk) showConfigError(st.lastError);
-    } catch (_) { /* ignore */ }
+    await loadState();
   }
+}
+
+function setupTabs() {
+  const entries = [
+    { tab: $<HTMLButtonElement>("tab-results"), panel: $("panel-results") },
+    { tab: $<HTMLButtonElement>("tab-settings"), panel: $("panel-settings") },
+  ];
+  const select = (index: number, focus = false) => {
+    entries.forEach((entry, i) => {
+      const selected = i === index;
+      entry.tab.setAttribute("aria-selected", String(selected));
+      entry.tab.tabIndex = selected ? 0 : -1;
+      entry.panel.classList.toggle("hidden", !selected);
+      if (selected && focus) entry.tab.focus();
+    });
+  };
+  entries.forEach((entry, i) => {
+    entry.tab.addEventListener("click", () => select(i));
+    entry.tab.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      ev.preventDefault();
+      const next = (i + (ev.key === "ArrowRight" ? 1 : entries.length - 1)) % entries.length;
+      select(next, true);
+    });
+  });
+}
+
+function pathToast(msg: string) {
+  const toast = $("pathToast");
+  toast.textContent = msg;
+  setTimeout(() => {
+    if (toast.textContent === msg) toast.textContent = "";
+  }, 1800);
+}
+
+async function copyText(text: string, btn: HTMLButtonElement) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  btn.classList.add("copied");
+  pathToast("路径已复制");
+  setTimeout(() => btn.classList.remove("copied"), 1200);
+}
+
+function setupPathActions() {
+  document.querySelectorAll<HTMLButtonElement>("button[data-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = $(btn.dataset.copy || "");
+      void copyText(el.dataset.full || el.textContent || "", btn);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("button[data-reveal]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const el = $(btn.dataset.reveal || "");
+      const full = el.dataset.full || el.textContent || "";
+      try {
+        await AppService.RevealPath(full);
+        pathToast("已打开所在文件夹");
+      } catch (err) {
+        pathToast(`无法打开：${String(err)}`);
+      }
+    });
+  });
 }
 
 Events.On("cdn:progress", (ev: any) => {
@@ -251,6 +417,8 @@ Events.On("cdn:report", async (ev: any) => {
   } catch (_) { /* ignore */ }
 });
 
+setupTabs();
+setupPathActions();
 $("save").addEventListener("click", save);
 $("dryRun").addEventListener("click", () => runTask("dry"));
 $("apply").addEventListener("click", () => runTask("apply"));
