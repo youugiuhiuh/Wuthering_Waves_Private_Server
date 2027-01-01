@@ -138,7 +138,7 @@ function applyState(st: State) {
   $("backupPath").textContent = st.backupPath;
   $("logPath").textContent = st.configPath.replace(/config\.json$/, "cdn-ip-pref.log");
   $("outbound").textContent = st.outbound || st.outboundError || "未知";
-  $("outbound").style.color = st.outboundError ? "#fca5a5" : "";
+  $("outbound").style.color = st.outboundError ? "var(--outbound-error)" : "";
   showConfigError(st.configError);
   const c: any = st.config;
   $("domains").value = (c.domains ?? []).join("\n");
