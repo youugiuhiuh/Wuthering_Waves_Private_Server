@@ -513,6 +513,7 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 		return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline 429; keep old"}, ipCopy), false, nil, nil
 	}
 	switchNow := selector.ShouldSwitch(baselineMs, bestMs, s.Config.MinImprovementPct, s.Config.MinImprovementMs)
+	note := "baseline not beaten by threshold"
 	if switchNow && baselineMs != nil && baselineIP != "" {
 		candOK, candTTFB, candCode, candStatus, err := s.verify(p, best.cand.IP, domain)
 		if err != nil {
@@ -523,15 +524,16 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 			return Decision{}, false, nil, err
 		}
 		if !candOK || candCode != "" || candStatus == 429 || baseStatus == 429 {
+			// 复核测量无效，保留复核前的数字
 			switchNow = false
+			note = "recheck measurement invalid"
 		} else if baseOK {
-			baseCopy := baseTTFB
-			if !selector.ShouldSwitch(&baseCopy, candTTFB, s.Config.MinImprovementPct, s.Config.MinImprovementMs) {
+			bestMs = candTTFB
+			v := baseTTFB
+			baselineMs = &v
+			if !selector.ShouldSwitch(baselineMs, bestMs, s.Config.MinImprovementPct, s.Config.MinImprovementMs) {
 				switchNow = false
-			} else {
-				bestMs = candTTFB
-				v := baseTTFB
-				baselineMs = &v
+				note = "recheck did not beat threshold"
 			}
 		}
 	}
@@ -539,7 +541,7 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 	if switchNow {
 		return withMeta(Decision{Domain: domain, Action: "switch", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs}, ipCopy), true, &ipCopy, nil
 	}
-	return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline not beaten by threshold"}, ipCopy), false, nil, nil
+	return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: note}, ipCopy), false, nil, nil
 }
 
 func (s *Service) Run(dryRun bool, plan bool) (result RunResult) {

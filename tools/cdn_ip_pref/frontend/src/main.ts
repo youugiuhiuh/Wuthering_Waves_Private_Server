@@ -164,6 +164,8 @@ function translateNote(note: string): string {
     "no usable candidate": "无可用候选",
     "baseline 429; keep old": "基线 429，保留旧映射",
     "site rate limited (429 x2)": "站点限流（连续 429 两次）",
+    "recheck measurement invalid": "复核测量无效",
+    "recheck did not beat threshold": "复核未达到切换阈值",
   };
   if (exact[note]) return exact[note];
   const restricted = /^edge IP restricted \((.+)\)$/.exec(note);
@@ -389,7 +391,9 @@ function renderSchedulerStatus(st: any) {
   if (st.protectedCopyExists) copyState = st.protectedCopyMatches ? "已同步" : "与当前 exe 不一致，建议同步";
   addRow("受保护副本", `${st.protectedExe || "—"}（${copyState}）`);
   addRow("下次计划运行", st.nextRunAt || "—");
-  addRow("上次定时运行", st.taskLastRunAt ? `${st.taskLastRunAt}${st.taskLastResult ? `（结果 ${st.taskLastResult}）` : ""}` : "—");
+  const lastResult = String(st.taskLastResult || "").trim();
+  const lastResultText = !lastResult ? "" : /^(0|0x0|success)$/i.test(lastResult) ? "成功" : `失败（${lastResult}）`;
+  addRow("上次定时运行", st.taskLastRunAt ? `${st.taskLastRunAt}${lastResultText ? `（${lastResultText}）` : ""}` : "—");
 }
 
 async function refreshScheduler() {

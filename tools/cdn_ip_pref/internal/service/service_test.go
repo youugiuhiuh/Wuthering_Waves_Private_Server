@@ -261,3 +261,41 @@ func TestXHTTPDomainValidatedByTraceEvenIfRoot404(t *testing.T) {
 		t.Fatalf("res=%+v", res)
 	}
 }
+
+// recheckProber 让候选首次测量达标（100ms），复核测量不达标（190ms）。
+type recheckProber struct {
+	*fakeProber
+	candCalls map[string]int
+}
+
+func (r *recheckProber) Head(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	if ip == "203.0.113.9" {
+		return netdirect.HttpResult{Status: 200, TTFBMs: 200}, nil
+	}
+	if r.candCalls == nil {
+		r.candCalls = map[string]int{}
+	}
+	r.candCalls[ip]++
+	if r.candCalls[ip] > 1 {
+		return netdirect.HttpResult{Status: 200, TTFBMs: 190}, nil
+	}
+	return netdirect.HttpResult{Status: 200, TTFBMs: 100}, nil
+}
+
+func TestRecheckMissKeepsBaselineWithRecheckNumbers(t *testing.T) {
+	cfg := baseCfg()
+	cfg.DownloadTest = false
+	old := hosts.ReplaceBlock("127.0.0.1 localhost\n", map[string]string{"a.example.com": "203.0.113.9"}, "")
+	svc := newTestService(t, cfg, &recheckProber{fakeProber: &fakeProber{}}, old)
+	res := svc.Run(false, false)
+	if !res.OK {
+		t.Fatalf("res=%+v", res)
+	}
+	d := res.Decisions[0]
+	if d.Action != "keep" || d.Note != "recheck did not beat threshold" {
+		t.Fatalf("decision=%+v", d)
+	}
+	if d.BaselineMs == nil || *d.BaselineMs != 200 || d.CandidateMs != 190 {
+		t.Fatalf("want recheck numbers base 200 cand 190, got %+v", d)
+	}
+}

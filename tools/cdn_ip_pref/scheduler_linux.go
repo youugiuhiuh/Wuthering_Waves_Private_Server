@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -212,6 +213,26 @@ func systemctlShow(unit string, props ...string) map[string]string {
 	return res
 }
 
+// timerNextRun 以墙上时间返回下次触发时间。systemctl show 对 OnUnitActiveSec
+// 型 timer 只给单调时长（或 infinity），所以改用 list-timers 里算好的绝对时间。
+func timerNextRun() string {
+	out, err := exec.Command("systemctl", "list-timers", "--all", "--output=json", linuxTimerUnit).Output()
+	if err != nil {
+		return ""
+	}
+	return parseTimerNextRun(out)
+}
+
+func parseTimerNextRun(out []byte) string {
+	var entries []struct {
+		Next int64 `json:"next"`
+	}
+	if json.Unmarshal(out, &entries) != nil || len(entries) == 0 || entries[0].Next <= 0 {
+		return ""
+	}
+	return time.UnixMicro(entries[0].Next).Format("Mon 2006-01-02 15:04:05 MST")
+}
+
 func platformSchedulerStatus(configPath string) SchedulerStatus {
 	st := SchedulerStatus{
 		Platform:           "linux",
@@ -243,16 +264,12 @@ func platformSchedulerStatus(configPath string) SchedulerStatus {
 	if _, err := os.Stat(linuxTimerPath); err == nil {
 		st.TaskSupported = true
 		st.TaskInstalled = true
-		props := systemctlShow(linuxTimerUnit, "ActiveState", "NextElapseUSecRealtime", "NextElapseUSecMonotonic", "LastTriggerUSec")
+		props := systemctlShow(linuxTimerUnit, "ActiveState")
 		st.TaskState = props["ActiveState"]
 		if st.TaskState == "" {
 			st.TaskState = "installed"
 		}
-		if v := props["NextElapseUSecRealtime"]; v != "" && v != "n/a" {
-			st.NextRunAt = v
-		} else if v := props["NextElapseUSecMonotonic"]; v != "" && v != "n/a" {
-			st.NextRunAt = v
-		}
+		st.NextRunAt = timerNextRun()
 		svc := systemctlShow(linuxServiceUnit, "ExecMainStartTimestamp", "ExecMainStatus", "Result")
 		st.TaskLastRunAt = svc["ExecMainStartTimestamp"]
 		st.TaskLastResult = svc["ExecMainStatus"]
