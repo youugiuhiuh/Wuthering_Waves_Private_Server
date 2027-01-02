@@ -168,6 +168,26 @@ func SelectWindowsInterface(routes []WinRoute) *Outbound {
 	return &Outbound{Interface: best.Alias, Index: best.Index}
 }
 
+func windowsRouteAllowed(r WinRoute) bool {
+	low := strings.ToLower(r.Alias)
+	for _, x := range winExcluded {
+		if strings.Contains(low, x) {
+			return false
+		}
+	}
+	if !r.HasInfo {
+		return true
+	}
+	if r.Virtual || !r.Hardware {
+		return false
+	}
+	switch r.IfType {
+	case 24, 53, 131: // loopback, propVirtual (Wintun/TAP), tunnel
+		return false
+	}
+	return true
+}
+
 // powershell prefers PowerShell 7 (pwsh) and falls back to Windows PowerShell.
 // The UTF-8 output encoding prefix keeps Chinese interface aliases readable on
 // legacy Windows PowerShell 5.1, whose default stdout code page is GBK.
@@ -184,26 +204,57 @@ func powershell(cmd string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func windowsAutoInterface() *Outbound {
-	cmd := "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric, InterfaceMetric | ForEach-Object { \"$($_.InterfaceIndex)|$($_.InterfaceAlias)|$($_.RouteMetric)|$($_.InterfaceMetric)\" }"
-	out, err := powershell(cmd)
-	if err != nil {
-		return nil
-	}
+func parseWindowsRoutes(out string) []WinRoute {
 	var routes []WinRoute
 	for _, line := range strings.Split(out, "\n") {
 		parts := strings.Split(strings.TrimSpace(line), "|")
-		if len(parts) != 4 {
+		if len(parts) != 7 {
 			continue
 		}
 		idx, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
 		rm, e2 := strconv.Atoi(strings.TrimSpace(parts[2]))
 		im, e3 := strconv.Atoi(strings.TrimSpace(parts[3]))
-		if e1 == nil && e2 == nil && e3 == nil {
-			routes = append(routes, WinRoute{Index: idx, Alias: strings.TrimSpace(parts[1]), Metric: rm + im})
+		ifType, e4 := strconv.Atoi(strings.TrimSpace(parts[4]))
+		virtual, e5 := strconv.ParseBool(strings.TrimSpace(parts[5]))
+		hardware, e6 := strconv.ParseBool(strings.TrimSpace(parts[6]))
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil {
+			continue
 		}
+		routes = append(routes, WinRoute{
+			Index: idx, Alias: strings.TrimSpace(parts[1]), Metric: rm + im,
+			IfType: ifType, Virtual: virtual, Hardware: hardware, HasInfo: true,
+		})
 	}
-	return SelectWindowsInterface(routes)
+	return routes
+}
+
+func windowsAutoInterface() *Outbound {
+	cmd := `$adapters = @{}
+Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter | ForEach-Object { $adapters[[int]$_.InterfaceIndex] = $_ }
+Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric, InterfaceMetric | ForEach-Object {
+  $idx = [int]$_.InterfaceIndex
+  $a = $adapters[$idx]
+  if ($a) { "$idx|$($_.InterfaceAlias)|$($_.RouteMetric)|$($_.InterfaceMetric)|$($a.InterfaceType)|$($a.Virtual)|$($a.HardwareInterface)" }
+}`
+	out, err := powershell(cmd)
+	if err != nil {
+		return nil
+	}
+	return SelectWindowsInterface(parseWindowsRoutes(out))
+}
+
+func windowsInterfaceInfo(index int) (WinRoute, error) {
+	cmd := fmt.Sprintf(`$a = Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter | Where-Object { [int]$_.InterfaceIndex -eq %d } | Select-Object -First 1
+if ($a) { "$([int]$a.InterfaceIndex)|$($a.Name)|0|0|$($a.InterfaceType)|$($a.Virtual)|$($a.HardwareInterface)" }`, index)
+	out, err := powershell(cmd)
+	if err != nil {
+		return WinRoute{}, bindErrf("无法读取 Windows 网卡索引 %d 的信息：%v", index, err)
+	}
+	routes := parseWindowsRoutes(out)
+	if len(routes) == 0 {
+		return WinRoute{}, bindErrf("未知的 Windows 网卡索引：%d", index)
+	}
+	return routes[0], nil
 }
 
 func windowsInterfaceIndexByName(alias string) (int, error) {
@@ -257,15 +308,26 @@ func ResolveOutbound(configured, platform string) (Outbound, error) {
 		return Outbound{Interface: name, Index: iface.Index}, nil
 	case platform == "windows":
 		if configured != "" {
-			if n, err := strconv.Atoi(configured); err == nil {
-				return Outbound{Interface: configured, Index: n}, nil
+			var idx int
+			var err error
+			if n, aerr := strconv.Atoi(configured); aerr == nil {
+				idx = n
+			} else if iface, ierr := net.InterfaceByName(configured); ierr == nil {
+				idx = iface.Index
+			} else {
+				idx, err = windowsInterfaceIndexByName(configured)
+				if err != nil {
+					return Outbound{}, err
+				}
 			}
-			if iface, err := net.InterfaceByName(configured); err == nil {
-				return Outbound{Interface: configured, Index: iface.Index}, nil
-			}
-			idx, err := windowsInterfaceIndexByName(configured)
-			if err != nil {
-				return Outbound{}, err
+			if runtime.GOOS == "windows" {
+				info, err := windowsInterfaceInfo(idx)
+				if err != nil {
+					return Outbound{}, err
+				}
+				if !windowsRouteAllowed(info) {
+					return Outbound{}, bindErrf("Windows 网卡 %s（索引 %d）是 TUN/虚拟网卡，不能作为直连出站", info.Alias, idx)
+				}
 			}
 			return Outbound{Interface: configured, Index: idx}, nil
 		}
