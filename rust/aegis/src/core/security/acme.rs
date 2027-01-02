@@ -13,9 +13,13 @@ use tokio::process::Command;
 use x509_parser::{extensions::GeneralName, pem::Pem, prelude::FromDer};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_VALIDITY: u64 = 30 * 24 * 60 * 60;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const ACME_SERVER: &str = "letsencrypt";
+const STAGING_SERVER: &str = "letsencrypt_test";
+const STAGING_TIMEOUT: Duration = Duration::from_secs(300);
 const ACME_SH_VERSION: &str = "3.1.7";
 const ACME_SH_SHA256: &str = "e068807a3e296dd3f45070335f9dc091ecfac3049faa1fb5e1ef89f7a9836655";
 const ACME_SH_MAX_ARCHIVE_BYTES: u64 = 5 * 1024 * 1024;
@@ -304,6 +308,19 @@ impl AcmeManager {
                 ]
             })
             .unwrap_or_default();
+        if matches!(provider, DnsProvider::Cloudflare) {
+            let credentials = credentials
+                .map(|(token, zone)| (token.to_string(), zone.to_string()))
+                .or_else(|| stored_cloudflare_credentials(&domain));
+            if let Some((token, zone_id)) = credentials {
+                if let Some(kind) =
+                    cloudflare_zone_probe(CLOUDFLARE_API_BASE, &token, &zone_id).await
+                {
+                    return Err(AcmeCommandError::new(kind).into());
+                }
+                run_staging_issue(&domain, &token, &zone_id).await?;
+            }
+        }
 
         let command_result =
             execute_acme_sequence(commands, environment, |args, environment| async move {
@@ -628,7 +645,12 @@ fn find_acme_sh_script(root: &Path) -> Option<PathBuf> {
 
 fn tighten_acme_permissions() -> Result<()> {
     set_mode_if_exists(Path::new(acme::HOME), 0o700)?;
-    set_mode_if_exists(Path::new(acme::ACCOUNT_CONF), 0o600)
+    set_mode_if_exists(Path::new(acme::ACCOUNT_CONF), 0o600)?;
+    set_mode_if_exists(Path::new(acme::STAGING_CONFIG_HOME), 0o700)?;
+    set_mode_if_exists(
+        &Path::new(acme::STAGING_CONFIG_HOME).join("account.conf"),
+        0o600,
+    )
 }
 
 fn tighten_cert_permissions(paths: &CertPaths) -> Result<()> {
@@ -637,6 +659,122 @@ fn tighten_cert_permissions(paths: &CertPaths) -> Result<()> {
     }
     set_mode_if_exists(&paths.fullchain, 0o600)?;
     set_mode_if_exists(&paths.privkey, 0o600)
+}
+
+fn cloudflare_preflight_kind(status: u16, body: &str) -> Option<AcmeFailureKind> {
+    // 429/5xx 是服务端/限流问题，不是 token 问题，必须先判 Network 免得把用户赶去重填凭据。
+    if status == 429 || status >= 500 {
+        return Some(AcmeFailureKind::Network);
+    }
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Some(AcmeFailureKind::Network);
+    };
+    let success = json.get("success").and_then(serde_json::Value::as_bool);
+    if !(200..300).contains(&status) && success != Some(false) {
+        return Some(AcmeFailureKind::Network);
+    }
+    if success == Some(true) {
+        return None;
+    }
+    let error = json.get("errors").and_then(|errors| errors.get(0));
+    let code = error
+        .and_then(|error| error.get("code"))
+        .and_then(serde_json::Value::as_u64);
+    let message = error
+        .and_then(|error| error.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(code, Some(9109 | 1000))
+        || message.contains("invalid access token")
+        || message.contains("invalid api token")
+    {
+        Some(AcmeFailureKind::Authentication)
+    } else {
+        Some(AcmeFailureKind::Scope)
+    }
+}
+
+async fn cloudflare_zone_probe(
+    base_url: &str,
+    token: &str,
+    zone_id: &str,
+) -> Option<AcmeFailureKind> {
+    let client = match reqwest::Client::builder()
+        .timeout(PREFLIGHT_TIMEOUT)
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return Some(AcmeFailureKind::Network),
+    };
+    let response = match client
+        .get(format!("{base_url}/zones/{zone_id}"))
+        .bearer_auth(token)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => return Some(AcmeFailureKind::Network),
+    };
+    let status = response.status().as_u16();
+    match response.text().await {
+        Ok(body) => cloudflare_preflight_kind(status, &body),
+        Err(_) => Some(AcmeFailureKind::Network),
+    }
+}
+
+fn stored_cloudflare_credentials_at(domain: &str, acme_home: &Path) -> Option<(String, String)> {
+    let path = AcmeManager::ecc_domain_config_path_at(domain, acme_home).ok()?;
+    let config = fs::read_to_string(path).ok()?;
+    Some((
+        assignment_value(&config, "CF_Token")?.to_string(),
+        assignment_value(&config, "CF_Zone_ID")?.to_string(),
+    ))
+}
+
+fn stored_cloudflare_credentials(domain: &str) -> Option<(String, String)> {
+    stored_cloudflare_credentials_at(domain, Path::new(acme::HOME))
+}
+
+fn staging_issue_args_at(domain: &str, home: &Path, config_home: &Path) -> Result<Vec<String>> {
+    let domain = AcmeManager::validate_domain(domain)?;
+    Ok(vec![
+        "--issue".to_string(),
+        "--server".to_string(),
+        STAGING_SERVER.to_string(),
+        "--keylength".to_string(),
+        "ec-256".to_string(),
+        "--dns".to_string(),
+        DnsProvider::Cloudflare.acme_flag().to_string(),
+        "-d".to_string(),
+        domain,
+        "--force".to_string(),
+        "--home".to_string(),
+        home.to_string_lossy().into_owned(),
+        "--config-home".to_string(),
+        config_home.to_string_lossy().into_owned(),
+    ])
+}
+
+async fn run_staging_issue(domain: &str, token: &str, zone_id: &str) -> Result<()> {
+    tokio::fs::create_dir_all(acme::STAGING_CONFIG_HOME).await?;
+    tighten_acme_permissions()?;
+    let args = staging_issue_args_at(
+        domain,
+        Path::new(acme::HOME),
+        Path::new(acme::STAGING_CONFIG_HOME),
+    )?;
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let result = run_command_with_timeout(
+        acme::BIN,
+        &arg_refs,
+        &[("CF_Token", token), ("CF_Zone_ID", zone_id)],
+        STAGING_TIMEOUT,
+    )
+    .await;
+    tighten_acme_permissions()?;
+    result?;
+    Ok(())
 }
 
 fn classify_acme_failure(
@@ -1306,6 +1444,7 @@ mod tests {
         process::Stdio,
         sync::{Arc, Mutex},
     };
+    use tokio::io::AsyncWriteExt;
 
     fn generated_certificate(domain: &str, with_san: bool) -> (tempfile::TempDir, CertPaths) {
         let directory = tempfile::tempdir().unwrap();
@@ -2405,5 +2544,132 @@ mod tests {
             Some(nested.join("acme.sh"))
         );
         assert_eq!(find_acme_sh_script(&nested.join("deploy")), None);
+    }
+
+    #[test]
+    fn cloudflare_preflight_classifies_zone_probe_results() {
+        let cases = [
+            (
+                200,
+                r#"{"success":true,"errors":[],"result":{"id":"z"}}"#,
+                None,
+            ),
+            (
+                403,
+                r#"{"success":false,"errors":[{"code":9109,"message":"Invalid access token"}]}"#,
+                Some(AcmeFailureKind::Authentication),
+            ),
+            (
+                200,
+                r#"{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}]}"#,
+                Some(AcmeFailureKind::Authentication),
+            ),
+            // 2027-01-02 服务器实测：token 有效但 zone 不在其 scope 内时 CF 返回 400 + 1001。
+            (
+                400,
+                r#"{"success":false,"errors":[{"code":1001,"message":"Invalid zone identifier"}]}"#,
+                Some(AcmeFailureKind::Scope),
+            ),
+            (
+                200,
+                r#"{"success":false,"errors":[{"code":7003,"message":"No route for the URI"}]}"#,
+                Some(AcmeFailureKind::Scope),
+            ),
+            (
+                429,
+                r#"{"success":false,"errors":[]}"#,
+                Some(AcmeFailureKind::Network),
+            ),
+            (502, "bad gateway", Some(AcmeFailureKind::Network)),
+        ];
+        for (status, body, expected) in cases {
+            assert_eq!(cloudflare_preflight_kind(status, body), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn cloudflare_zone_probe_sends_bearer_token_to_zone_endpoint() {
+        crate::bootstrap::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"success":true,"errors":[],"result":{"id":"zone-id"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+            request
+        });
+        let base = format!("http://{addr}/client/v4");
+        let kind = cloudflare_zone_probe(&base, "test-token", "zone-id").await;
+        let request = server.await.unwrap();
+        assert_eq!(kind, None);
+        assert!(
+            request.starts_with("GET /client/v4/zones/zone-id HTTP/1.1"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-token"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn stored_cloudflare_credentials_reads_domain_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let domain_dir = dir.path().join("example.com_ecc");
+        std::fs::create_dir_all(&domain_dir).unwrap();
+        std::fs::write(
+            domain_dir.join("example.com.conf"),
+            "Le_Domain='example.com'\nCF_Token='tok'\nCF_Zone_ID='zone'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            stored_cloudflare_credentials_at("example.com", dir.path()),
+            Some(("tok".to_string(), "zone".to_string()))
+        );
+        assert_eq!(
+            stored_cloudflare_credentials_at("other.com", dir.path()),
+            None
+        );
+    }
+
+    #[test]
+    fn staging_issue_args_target_staging_and_isolate_config_home() {
+        let args = staging_issue_args_at(
+            "example.com",
+            Path::new(acme::HOME),
+            Path::new(acme::STAGING_CONFIG_HOME),
+        )
+        .unwrap();
+        for expected in [
+            "--issue",
+            "--server",
+            STAGING_SERVER,
+            "--dns",
+            "dns_cf",
+            "--force",
+            "--home",
+            acme::HOME,
+            "--config-home",
+            acme::STAGING_CONFIG_HOME,
+            "example.com",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing {expected}: {args:?}"
+            );
+        }
+        assert!(!args.iter().any(|arg| arg == "--install-cert"));
+        assert_ne!(acme::HOME, acme::STAGING_CONFIG_HOME);
     }
 }

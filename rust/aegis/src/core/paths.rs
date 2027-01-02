@@ -25,6 +25,7 @@ pub const WWPS_BASE_DIR: &str = "/etc/wwps";
 
 pub mod acme {
     pub const HOME: &str = "/root/.acme.sh";
+    pub const STAGING_CONFIG_HOME: &str = "/root/.acme.sh-staging";
     pub const BIN: &str = "/root/.acme.sh/acme.sh";
     pub const ACCOUNT_CONF: &str = "/root/.acme.sh/account.conf";
     pub const CERT_ROOT: &str = "/root/cert";
@@ -177,6 +178,7 @@ mod tests {
     #[test]
     fn test_acme_paths() {
         assert_eq!(acme::HOME, "/root/.acme.sh");
+        assert_eq!(acme::STAGING_CONFIG_HOME, "/root/.acme.sh-staging");
         assert_eq!(acme::BIN, "/root/.acme.sh/acme.sh");
         assert_eq!(acme::ACCOUNT_CONF, "/root/.acme.sh/account.conf");
         assert_eq!(acme::CERT_ROOT, "/root/cert");
