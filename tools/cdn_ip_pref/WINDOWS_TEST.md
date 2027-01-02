@@ -1,7 +1,8 @@
-# Windows 实机测试清单：run lock（2027-01-02 后，commit `14e7a82`）
+# Windows 实机测试清单：run lock + TUN 直连绕过（2027-01-02 后）
 
-范围：只测 Windows 的 OS run lock（`runlock_windows.go`：`LockFileEx` / `UnlockFileEx`）和普通用户 GUI ↔ 提权定时任务的双向互斥、ACL、崩溃释放、旧锁兼容。
-Linux 已验证 `flock` 分支正确，不再重复。
+范围：
+1. Windows OS run lock（`runlock_windows.go`：`LockFileEx` / `UnlockFileEx`）和普通用户 GUI ↔ 提权定时任务的双向互斥、ACL、崩溃释放、旧锁兼容。Linux 已验证 `flock` 分支正确，不再重复。
+2. `internal/netdirect` Windows 网卡筛选与 TUN 直连绕过（commit `ade6723`）：自动/显式出站网卡不得选到 TUN/虚拟网卡，Xray-core / sing-box TUN 下探测仍走物理网卡。
 
 ## 0. 准备
 
@@ -10,7 +11,7 @@ Linux 已验证 `flock` 分支正确，不再重复。
   cd <repo>\tools\cdn_ip_pref
   wails3 build
   ```
-  确认 exe 含 `runlock_windows.go`（无 `proc_windows.go`；可用 `Select-String` 或看源码提交 `14e7a82`）。
+  确认 exe 含 `runlock_windows.go`、`internal/netdirect/netdirect.go`（提交至少包含 `14e7a82`、`ade6723`）。
 - [ ] 构造独立测试配置，避免污染日常配置：
   ```powershell
   New-Item -ItemType Directory -Force "$env:APPDATA\cdn-ip-pref-locktest" | Out-Null
@@ -83,10 +84,51 @@ Linux 已验证 `flock` 分支正确，不再重复。
 - [ ] 快速连续运行多次（运行结束→重跑）：每次都能重新获取锁，无残留阻塞。
 - [ ] 锁文件一直保留在配置目录；检查无 `.cdn-ip-pref-run.lock.tmp` 等异常残留。
 
-## 7. 记录带回
+## 7. netdirect：网卡筛选与 TUN 直连绕过（commit `ade6723`）
+
+### 7.1 查看网卡元数据与默认路由
+
+- [ ] 启动 Xray-core 或 sing-box TUN 后记录网卡元数据与默认路由：
+  ```powershell
+  Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter |
+    Select-Object InterfaceIndex, Name, InterfaceDescription, InterfaceType, Virtual, HardwareInterface |
+    Format-Table -AutoSize
+  Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' |
+    Sort-Object RouteMetric, InterfaceMetric |
+    Format-Table InterfaceIndex, InterfaceAlias, RouteMetric, InterfaceMetric
+  ```
+  - 预期：物理以太网/Wi-Fi 为 `HardwareInterface=True`、`Virtual=False`；
+  - 预期：Wintun / `singbox_tun` / `xray_tun` / Mihomo 等 TUN 为 `InterfaceType` 53/131 或 `HardwareInterface=False`；
+  - 记录物理网卡与 TUN 的名称、索引、RouteMetric。
+
+### 7.2 自动探测
+
+- [ ] 配置 `outbound_interface` 留空、`require_direct=true`，在 TUN 运行且其默认路由 metric 更低时启动 GUI 并刷新状态：
+  - 预期：左侧「出站接口」显示物理网卡（例如 `Ethernet (index 10)`），不能显示 `singbox_tun` / `xray_tun` / `Wintun`。
+- [ ] 点「仅测速（不写 hosts）」：应正常完成探测，日志无 PowerShell 解析失败、`DirectBindError` 或误选 TUN；hosts 不被修改。
+- [ ] 关闭 TUN 后再刷新/仅测速：仍能自动选择同一物理网卡。
+- [ ] 若 PowerShell/CIM 查询失败或所有物理网卡被拒：预期 fail-closed 并提示指定 `outbound_interface`，不能静默回退到 TUN/未绑定。
+
+### 7.3 显式配置校验
+
+- [ ] `outbound_interface` 分别填 TUN 名称（如 `singbox_tun`、`xray_tun`、`Mihomo`、`Wintun`）和 TUN 的 ifIndex 数字：
+  - 预期：刷新状态/运行报「Windows 网卡 ... 是 TUN/虚拟网卡，不能作为直连出站」；
+  - 预期：`require_direct=true` 时整轮失败，hosts 不变、无备份覆盖。
+- [ ] 填物理网卡名称或 ifIndex：正常识别并可完成仅测速。
+- [ ] 云主机/Hyper-V 等非典型网卡若因 `HardwareInterface=False` 被误拒，记录 `MSFT_NetAdapter` 的 `Name`、`InterfaceDescription`、`InterfaceType`、`Virtual`、`HardwareInterface` 输出带回。
+
+### 7.4 Xray-core / sing-box TUN 实机行为
+
+- [ ] Xray-core TUN（Windows，`autoSystemRoutingTable` + `autoOutboundsInterface=auto`）：出站显示物理网卡，仅测速成功，候选 trace/吞吐正常；
+  - 若同时开启 `autoSystemWfpBlockLeak` 且覆盖 TCP/UDP/`all`，其他进程直连会被 WFP 拦截，记录该失败为预期 fail-closed（不能误判为选中 TUN）。
+- [ ] sing-box TUN（Windows，`auto_route=true`、`strict_route=true`；Windows 无 `auto_redirect`）：出站显示物理网卡，仅测速成功，日志无 `DirectBindError`，hosts 不变。
+- [ ] 记录探测日志中的候选 IP/延迟/吞吐，并与关闭 TUN 的结果对比，确认没有经 TUN 代理路径转发；强制直连不能读取代理环境变量/系统代理或降级。
+
+## 8. 记录带回
 
 - [ ] `%APPDATA%\cdn-ip-pref-locktest\cdn-ip-pref.log`（含 `SKIPPED` / 运行记录）
 - [ ] `icacls` 锁文件输出、锁文件大小/内容
+- [ ] 第 7 节：`MSFT_NetAdapter` / `Get-NetRoute` 输出、GUI 出站接口截图、TUN 显式配置拒绝报错、Xray/sing-box TUN 下 dry-run 日志
 - [ ] 每一步实际退出码、GUI 错误提示截图
 - [ ] 失败步骤的 PowerShell 完整输出
 
@@ -98,3 +140,5 @@ Linux 已验证 `flock` 分支正确，不再重复。
 | `runlock.go` | 普通用户 vs 提权任务打开同一文件 / `O_RDONLY` 回退 | 第 3 节 ACL 实测 |
 | `runlock_windows.go` `UnlockFileEx`/CloseHandle | 释放后能否立即重新获取；强杀后异步释放 | 第 4、6 节 |
 | 任务 XML `--config` | GUI 与定时任务锁目录不一致 | 第 0 节配置路径核对 |
+| `internal/netdirect/netdirect.go` PowerShell `MSFT_NetAdapter` 元数据 | `HardwareInterface`/`InterfaceType` 字段缺失或云网卡报 false 导致误拒/误选 | 第 7.1–7.3 节 |
+| `internal/netdirect/netdirect.go` / `bind_windows.go` | `IP_UNICAST_IF` 与 Xray WFP block-leak / sing-box TUN 交互导致走 TUN 或被拦 | 第 7.4 节 |
