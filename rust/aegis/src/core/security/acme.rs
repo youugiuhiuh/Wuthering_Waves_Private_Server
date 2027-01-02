@@ -724,6 +724,11 @@ fn classify_acme_failure(
         "tls connect error",
         "order status",
         "rate limit",
+        // Let's Encrypt 的速率限制原文是 rateLimited / too many failed authorizations，
+        // 没有空格也不是 "rate limit"，不补就会退化成 ACME-UNKNOWN。
+        "ratelimited",
+        "too many failed authorizations",
+        "too many certificates",
     ]) {
         AcmeFailureKind::Network
     } else {
@@ -1353,6 +1358,10 @@ mod tests {
             ("invalid domain", AcmeFailureKind::Scope),
             ("Add txt record error.", AcmeFailureKind::Dns),
             ("curl: (6) Could not resolve host", AcmeFailureKind::Network),
+            (
+                r#"{"type":"urn:ietf:params:acme:error:rateLimited","detail":"too many failed authorizations (5)"}"#,
+                AcmeFailureKind::Network,
+            ),
             ("unrecognized provider response", AcmeFailureKind::Unknown),
         ];
         for (stderr, expected) in cases {
