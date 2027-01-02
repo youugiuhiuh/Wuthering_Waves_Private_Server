@@ -645,7 +645,12 @@ fn find_acme_sh_script(root: &Path) -> Option<PathBuf> {
 
 fn tighten_acme_permissions() -> Result<()> {
     set_mode_if_exists(Path::new(acme::HOME), 0o700)?;
-    set_mode_if_exists(Path::new(acme::ACCOUNT_CONF), 0o600)
+    set_mode_if_exists(Path::new(acme::ACCOUNT_CONF), 0o600)?;
+    set_mode_if_exists(Path::new(acme::STAGING_CONFIG_HOME), 0o700)?;
+    set_mode_if_exists(
+        &Path::new(acme::STAGING_CONFIG_HOME).join("account.conf"),
+        0o600,
+    )
 }
 
 fn tighten_cert_permissions(paths: &CertPaths) -> Result<()> {
@@ -753,20 +758,22 @@ fn staging_issue_args_at(domain: &str, home: &Path, config_home: &Path) -> Resul
 
 async fn run_staging_issue(domain: &str, token: &str, zone_id: &str) -> Result<()> {
     tokio::fs::create_dir_all(acme::STAGING_CONFIG_HOME).await?;
+    tighten_acme_permissions()?;
     let args = staging_issue_args_at(
         domain,
         Path::new(acme::HOME),
         Path::new(acme::STAGING_CONFIG_HOME),
     )?;
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    run_command_with_timeout(
+    let result = run_command_with_timeout(
         acme::BIN,
         &arg_refs,
         &[("CF_Token", token), ("CF_Zone_ID", zone_id)],
         STAGING_TIMEOUT,
     )
-    .await?;
+    .await;
     tighten_acme_permissions()?;
+    result?;
     Ok(())
 }
 
