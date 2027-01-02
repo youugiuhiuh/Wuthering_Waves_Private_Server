@@ -143,6 +143,16 @@
   ```
   预期退出码 0（失败时为 1），日志有 `applied` 报告，`/etc/hosts` 符合预期。
 - [ ] 无效配置（`outbound_interface` 填不存在的网卡且 `require_direct=true`）通过 systemd 服务运行：退出码 1，日志 `FAILED: ...`（报 unknown network interface/cannot resolve 类错误），hosts 不变。
+- [ ] TUN 直连绕过（Xray-core TUN 与 sing-box TUN 下各验证一次）：`outbound_interface` 留空、`require_direct=true`，触发定时任务：
+  ```bash
+  sudo systemctl start cdn-ip-pref-apply.service
+  journalctl -u cdn-ip-pref-apply.service --no-pager -n 80
+  tail -40 ~/.config/cdn-ip-pref/cdn-ip-pref.log
+  ```
+  - 预期：日志显示成功/applied，无 `DirectBindError`；自动选择物理网卡（如 `enp7s0`），不能选中 `xray_tun` / `singbox_tun`；`/etc/hosts` 按正常规则更新。
+  - 预期：root 服务在 `ProtectSystem=strict` 下仍能读取 `/sys/class/net/<iface>/{type,flags,tun_flags,device}` 与 `/proc/net/route`，并通过 `SO_BINDTOIFINDEX`（旧内核回退 `SO_BINDTODEVICE`）绑定物理网卡。
+  - 反向校验：`outbound_interface` 显式填 `xray_tun` / `singbox_tun` 或其 ifIndex，服务退出非 0、日志 `FAILED: 网卡 ... 是 TUN/虚拟网卡`，hosts 不变。
+  - 注意：配置必须 `require_direct=true`；设 `false` 时服务会允许未绑定降级，TUN 下可能走 TUN。
 - [ ] 锁文件互斥（OS 建议锁 `flock`，空/旧锁文件不再阻塞，锁文件永不删除）：
   - 用另一个进程持有锁再运行 `--scheduled-apply`：例如
     ```bash
@@ -190,6 +200,7 @@
 
 - 当前 Linux 分支只在 Windows 上做过交叉编译与 `go test ./...`，真实 systemd/pkexec/桌面自启动需按本清单实机验证。
 - `ProtectSystem=strict` + `ReadWritePaths=/etc <配置目录>`：需要确保 `/etc` 写入（hosts 同目录临时文件）和用户配置目录路径在 systemd 中有效；如发行版 SELinux/AppArmor 拦截，需记录 `journalctl` 报错。
+- systemd root 服务读取 `/sys/class/net` 做 TUN/虚拟网卡筛选、绑定物理网卡（`SO_BINDTOIFINDEX`/`SO_BINDTODEVICE`）需要实机确认；若 `ProtectSystem`/发行版安全策略拦截 sysfs 读取或绑定，记录 `journalctl` 错误。
 - 定时任务以 root 运行受保护副本；不要在用户可写目录直接运行 systemd unit 中的 exe（已通过 `/usr/local/libexec/cdn-ip-pref/` 规避）。
 - 0.5 小时 = 30 分钟（systemd `OnUnitActiveSec=30min`）；小于 1 分钟会被取整为 1 分钟。
 - 非 systemd 发行版（如 Alpine/容器无 systemd）不支持后台定时任务。
