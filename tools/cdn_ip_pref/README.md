@@ -41,6 +41,8 @@ Windows 单文件：`wails3 build GOOS=windows`（WebView2 系统自带）；Lin
 
 - **直连 fail-closed**：不读代理环境变量/系统代理、不做 DNS 解析（候选为 IP 字面量）；Linux 用 `SO_BINDTODEVICE`（25，需 root/CAP_NET_RAW），Windows 用 `IP_UNICAST_IF`（31，接口索引网络字节序）。自动探测失败或绑定失败整轮失败，绝不降级（除非显式 `require_direct=false`）。
 - **hosts**：只改 `# >>> cdn-ip-pref begin` / `# <<< cdn-ip-pref end <<<` 区块；仅 UTF-8/ASCII（含 BOM）；区块外受管域名任何已有映射/多别名/IPv6、其他工具区块冲突、标记异常或不在末尾都会中止；备份 `hosts.backup`，同目录临时文件+rename+读回校验，失败恢复原内容；回滚校验备份编码。
+- **测速域名**：初筛（`/cdn-cgi/trace`，拿延迟与 colo）直接用 `domains` 里的第一个域名，不需要额外配置——实测同一批 IP 对 `speed.cloudflare.com` 的 TTFB 整齐落在 670~810ms，对业务域名却是 711~10747ms（Spearman 仅 0.36），用通用域名初筛等于盲筛。`download_domain` 用于 `/__down` 吞吐测速，默认 `speed.cloudflare.com`（业务域名一般没有 `/__down`）。多域名时每个域名在决策阶段各自 verify（`decideDomain`），可以拿到不同的最优 IP。
+- **排序**：候选圈定与最终选择都以目标域名 TTFB 为主键，吞吐只在 TTFB 相同时作 tiebreak（实测 TTFB 差异 15 倍，吞吐差异仅 18%）。
 - **筛选**：对齐参考项目：延迟上限默认 9999ms（仅排序、不筛除），丢包按 `max_loss`（默认 0.05，参考项目同为 0.05）；吞吐初赛 32/决赛 6×3 轮 2MB；误差/无效响应淘汰。
 - **决策**：全部候选 1034/1003 受限才交还 DNS（删除受管条目）；部分受限+失败保留旧映射；连续 2 次 429 跳过保留；基线 429 保留旧映射；仅当候选比基线快 ≥15% 且 ≥30ms 才切换并复核；但受管区块中缺少该域名映射（hosts 被清空/首次运行/条目丢失）时直接写入最佳候选，不因阈值遗漏；吞吐决赛全失败淘汰。
 - 仅 IPv4，不做 tracker 导入，不改客户端 `address`/`server`（客户端保持域名 + SNI/Host）。

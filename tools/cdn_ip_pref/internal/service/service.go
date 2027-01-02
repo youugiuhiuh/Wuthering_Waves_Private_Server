@@ -43,7 +43,7 @@ type RunResult struct {
 
 type Prober interface {
 	Trace(ip string, port int, domain string) (netdirect.TraceResult, error)
-	Download(ip string, port int, bytesCount int) (status int, received int, elapsed time.Duration, err error)
+	Download(ip string, port int, domain string, bytesCount int) (status int, received int, elapsed time.Duration, err error)
 	Head(ip string, port int, domain string) (netdirect.HttpResult, error)
 	GetSmall(ip string, port int, domain string) (netdirect.HttpResult, error)
 	DomainTrace(ip string, port int, domain string) (netdirect.HttpResult, error)
@@ -59,10 +59,10 @@ func (p *DirectProber) Trace(ip string, port int, domain string) (netdirect.Trac
 	return netdirect.TraceProbe(ip, port, domain, p.Outbound, tr)
 }
 
-func (p *DirectProber) Download(ip string, port int, bytesCount int) (int, int, time.Duration, error) {
+func (p *DirectProber) Download(ip string, port int, domain string, bytesCount int) (int, int, time.Duration, error) {
 	t0 := time.Now()
 	timeout := timeoutOr(p.Timeout, 15*time.Second)
-	status, received, err := netdirect.DownloadProbe(ip, port, p.Outbound, bytesCount, timeout)
+	status, received, err := netdirect.DownloadProbe(ip, port, domain, p.Outbound, bytesCount, timeout)
 	return status, received, maxDuration(time.Since(t0), time.Microsecond), err
 }
 
@@ -190,10 +190,7 @@ func (s *Service) probeOne(p Prober, ip string) (selector.Candidate, bool, error
 	var latencies []float64
 	colo := ""
 	for i := 0; i < s.Config.Attempts; i++ {
-		probeDomain := s.Config.ProbeDomain
-		if probeDomain == "" {
-			probeDomain = "speed.cloudflare.com"
-		}
+		probeDomain := s.probeDomain()
 		res, err := p.Trace(ip, s.Config.Port, probeDomain)
 		if err != nil {
 			if isDirectBind(err) {
@@ -220,8 +217,28 @@ func (s *Service) probeOne(p Prober, ip string) (selector.Candidate, bool, error
 	return selector.Candidate{IP: ip, LatencyMs: avg, Loss: loss, Colo: colo}, true, nil
 }
 
+// probeDomain is what /cdn-cgi/trace is measured against: the first configured
+// domain. It must be the site the user actually visits — the same IP can be
+// 0.7s for one orange-cloud domain and 10s for another. Config.ProbeDomain is
+// deprecated and ignored (kept only so old config.json files still decode).
+func (s *Service) probeDomain() string {
+	if len(s.Config.Domains) > 0 {
+		return s.Config.Domains[0]
+	}
+	return "speed.cloudflare.com"
+}
+
+// downloadDomain keeps the /__down throughput probe on a domain that actually
+// serves that path; business domains usually 404 there.
+func (s *Service) downloadDomain() string {
+	if s.Config.DownloadDomain != "" {
+		return s.Config.DownloadDomain
+	}
+	return "speed.cloudflare.com"
+}
+
 func (s *Service) downloadResult(p Prober, ip string, bytesCount int) (selector.SpeedResult, error) {
-	status, received, elapsed, err := p.Download(ip, s.Config.Port, bytesCount)
+	status, received, elapsed, err := p.Download(ip, s.Config.Port, s.downloadDomain(), bytesCount)
 	if err != nil {
 		if isDirectBind(err) {
 			return selector.SpeedResult{}, err
@@ -329,10 +346,13 @@ func (s *Service) rankCandidates(p Prober, candidates []selector.Candidate) ([]s
 		return nil, nil, fmt.Errorf("所有候选的吞吐决赛都失败了")
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].cand.LatencyMs != ranked[j].cand.LatencyMs {
+			return ranked[i].cand.LatencyMs < ranked[j].cand.LatencyMs
+		}
 		if ranked[i].speed != ranked[j].speed {
 			return ranked[i].speed > ranked[j].speed
 		}
-		return ranked[i].cand.LatencyMs < ranked[j].cand.LatencyMs
+		return ranked[i].cand.IP < ranked[j].cand.IP
 	})
 	out := make([]selector.Candidate, len(ranked))
 	speeds := make([]float64, len(ranked))
@@ -426,8 +446,9 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 		return d
 	}
 	type usableItem struct {
-		cand selector.Candidate
-		ms   float64
+		cand  selector.Candidate
+		ms    float64
+		speed float64
 	}
 	var usable []usableItem
 	restrictedCount := 0
@@ -452,7 +473,7 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 			continue
 		}
 		if ok {
-			usable = append(usable, usableItem{cand: cand, ms: ttfb})
+			usable = append(usable, usableItem{cand: cand, ms: ttfb, speed: meta[cand.IP].speed})
 		}
 	}
 	if len(usable) == 0 {
@@ -468,6 +489,9 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 	sort.SliceStable(usable, func(i, j int) bool {
 		if usable[i].ms != usable[j].ms {
 			return usable[i].ms < usable[j].ms
+		}
+		if usable[i].speed != usable[j].speed {
+			return usable[i].speed > usable[j].speed
 		}
 		return usable[i].cand.IP < usable[j].cand.IP
 	})

@@ -460,9 +460,12 @@ func TraceProbe(ip string, port int, domain string, outbound *Outbound, timeout 
 	return TraceResult{OK: true, LatencyMs: res.TTFBMs, Colo: colo}, nil
 }
 
-func DownloadProbe(ip string, port int, outbound *Outbound, bytesCount int, timeout time.Duration) (int, int, error) {
+func DownloadProbe(ip string, port int, domain string, outbound *Outbound, bytesCount int, timeout time.Duration) (int, int, error) {
 	path := fmt.Sprintf("/__down?bytes=%d", bytesCount)
-	res, err := HTTPTLS(ip, port, "speed.cloudflare.com", "speed.cloudflare.com", "GET", path, outbound, timeout, nil, bytesCount+65536)
+	if domain == "" {
+		domain = "speed.cloudflare.com"
+	}
+	res, err := HTTPTLS(ip, port, domain, domain, "GET", path, outbound, timeout, nil, bytesCount+65536)
 	if err != nil {
 		return 0, 0, err
 	}

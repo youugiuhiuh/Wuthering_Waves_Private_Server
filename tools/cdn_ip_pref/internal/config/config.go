@@ -51,6 +51,7 @@ type Config struct {
 	MinImprovementMs    float64  `json:"min_improvement_ms"`
 	AutoIntervalHours   float64  `json:"auto_interval_hours"`
 	ProbeDomain         string   `json:"probe_domain"`
+	DownloadDomain      string   `json:"download_domain"`
 }
 
 func Default(domains []string) Config {
@@ -74,7 +75,8 @@ func Default(domains []string) Config {
 		MinImprovementPct:   15,
 		MinImprovementMs:    30,
 		AutoIntervalHours:   0,
-		ProbeDomain:         "speed.cloudflare.com",
+		ProbeDomain:         "",
+		DownloadDomain:      "speed.cloudflare.com",
 	}
 }
 
@@ -143,8 +145,8 @@ func (c *Config) Validate() error {
 		}
 	}
 	c.IPRanges = ranges
-	if !isASCII(c.OutboundInterface) || !isASCII(c.ProbeDomain) {
-		return fmt.Errorf("outbound_interface 与 probe_domain 必须是 ASCII")
+	if !isASCII(c.OutboundInterface) || !isASCII(c.ProbeDomain) || !isASCII(c.DownloadDomain) {
+		return fmt.Errorf("outbound_interface、probe_domain 与 download_domain 必须是 ASCII")
 	}
 	bounds := []struct {
 		name string

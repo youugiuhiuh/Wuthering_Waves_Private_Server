@@ -13,9 +13,11 @@ const fields = [
   "port", "max_workers", "max_candidates", "attempts", "max_latency_ms", "max_loss",
   "throughput_top", "candidates_per_domain", "download_bytes", "final_bytes", "final_rounds",
   "min_improvement_pct", "min_improvement_ms", "auto_interval_hours", "outbound_interface",
+  "download_domain",
 ] as const;
 const boolFields = ["download_test", "require_direct"] as const;
 const mbFields = new Set<string>(["download_bytes", "final_bytes"]);
+const textFields = new Set<string>(["outbound_interface", "download_domain"]);
 
 interface ProgressData {
   stage?: string;
@@ -281,6 +283,18 @@ function formatMB(bytes: number): string {
   return Number.isInteger(mb) ? String(mb) : String(Number(mb.toFixed(3)));
 }
 
+function fillConfigForm(c: any) {
+  $("domains").value = (c.domains ?? []).join("\n");
+  for (const f of fields) {
+    const el = $(f) as HTMLInputElement;
+    if (textFields.has(f)) el.value = c[f] ?? "";
+    else if (mbFields.has(f)) el.value = formatMB(Number(c[f] ?? 0));
+    else el.value = String(c[f] ?? "");
+  }
+  for (const f of boolFields) ($(f) as HTMLInputElement).checked = Boolean(c[f]);
+  $("ip_ranges").value = (c.ip_ranges ?? []).join("\n");
+}
+
 function applyState(st: State) {
   $("version").textContent = `v${st.version}`;
   setPath("configPath", st.configPath);
@@ -291,15 +305,7 @@ function applyState(st: State) {
   $("outbound").style.color = st.outboundError ? "var(--outbound-error)" : "";
   showConfigError(st.configError);
   const c: any = st.config;
-  $("domains").value = (c.domains ?? []).join("\n");
-  for (const f of fields) {
-    const el = $(f) as HTMLInputElement;
-    if (f === "outbound_interface") el.value = c[f] ?? "";
-    else if (mbFields.has(f)) el.value = formatMB(Number(c[f] ?? 0));
-    else el.value = String(c[f] ?? "");
-  }
-  for (const f of boolFields) ($(f) as HTMLInputElement).checked = Boolean(c[f]);
-  $("ip_ranges").value = (c.ip_ranges ?? []).join("\n");
+  fillConfigForm(c);
   if (st.progress) renderProgress(st.progress);
   renderOverview(st);
   renderHosts(st);
@@ -348,13 +354,12 @@ function collectConfig(): any {
   cfg.domains = $("domains").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   for (const f of fields) {
     const raw = ($(f) as HTMLInputElement).value.trim();
-    if (f === "outbound_interface") cfg[f] = raw;
+    if (textFields.has(f)) cfg[f] = raw;
     else if (mbFields.has(f)) cfg[f] = Math.round(Number(raw) * 1_000_000);
     else cfg[f] = Number(raw);
   }
   for (const f of boolFields) cfg[f] = ($(f) as HTMLInputElement).checked;
   cfg.ip_ranges = $("ip_ranges").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  cfg.probe_domain = "speed.cloudflare.com";
   return cfg;
 }
 
@@ -589,6 +594,15 @@ setupTabs();
 setupPathActions();
 setupSchedulerControls();
 $("save").addEventListener("click", save);
+$("resetDefaults").addEventListener("click", async () => {
+  $("savedMsg").textContent = "";
+  try {
+    fillConfigForm(await AppService.DefaultConfig());
+    $("savedMsg").textContent = "已填入默认值，点保存生效";
+  } catch (err) {
+    showConfigError(String(err));
+  }
+});
 $("dryRun").addEventListener("click", () => runTask("dry"));
 $("apply").addEventListener("click", () => runTask("apply"));
 $("rollback").addEventListener("click", () => runTask("rollback"));

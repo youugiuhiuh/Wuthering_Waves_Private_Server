@@ -172,6 +172,7 @@
             </div>
             <div class="save-row">
               <span class="hint save-msg" id="savedMsg" role="status" aria-live="polite"></span>
+              <button id="resetDefaults" type="button">恢复默认配置</button>
               <button id="save" class="primary" type="button">保存配置</button>
             </div>
           </div>
@@ -197,6 +198,7 @@
               <span class="switch-track" aria-hidden="true"></span>
               <span class="switch-text">强制直连</span>
             </label>
+            <label class="span-2" title="/__down 吞吐测速域名；留空则用 speed.cloudflare.com，业务域名一般没这个路径">下载测速域名<input id="download_domain" name="download_domain" type="text" autocomplete="off" placeholder="speed.cloudflare.com" /></label>
           </div>
 
           <div class="group-title">筛选与测速</div>

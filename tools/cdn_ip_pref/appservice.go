@@ -349,6 +349,15 @@ func (a *AppService) GetConfigPath() string { return a.configPath }
 
 func (a *AppService) GetVersion() string { return appVersion }
 
+// DefaultConfig returns the built-in defaults while keeping the configured domains.
+func (a *AppService) DefaultConfig() config.Config {
+	domains := []string{}
+	if cfg, err := a.loadConfig(); err == nil {
+		domains = cfg.Domains
+	}
+	return config.Default(domains)
+}
+
 func (a *AppService) Running() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

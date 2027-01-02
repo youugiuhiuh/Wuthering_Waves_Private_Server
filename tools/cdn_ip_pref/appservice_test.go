@@ -50,7 +50,7 @@ type appFakeProber struct{}
 func (appFakeProber) Trace(ip string, port int, domain string) (netdirect.TraceResult, error) {
 	return netdirect.TraceResult{OK: true, LatencyMs: 100, Colo: "HKG"}, nil
 }
-func (appFakeProber) Download(ip string, port int, bytesCount int) (int, int, time.Duration, error) {
+func (appFakeProber) Download(ip string, port int, domain string, bytesCount int) (int, int, time.Duration, error) {
 	return 200, bytesCount, time.Second, nil
 }
 func (appFakeProber) Head(ip string, port int, domain string) (netdirect.HttpResult, error) {

@@ -379,7 +379,7 @@ label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color:
   flex-direction: row;
   align-items: center;
   gap: 9px;
-  align-self: stretch;
+  align-self: end;
   min-height: 36px;
   padding: 0 2px;
   color: var(--text);

@@ -11,16 +11,18 @@ import (
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/config"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/hosts"
 	"github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/netdirect"
+	selector "github.com/youugiuhiuh/Wuthering_Waves_Private_Server/tools/cdn_ip_pref/internal/select"
 )
 
 type fakeProber struct {
-	traceLatency float64
-	headStatus   map[string]int
-	headTTFB     map[string]float64
-	smallStatus  int
-	smallBody    string
-	calls        []string
-	traceErr     error
+	traceLatency    float64
+	headStatus      map[string]int
+	headTTFB        map[string]float64
+	smallStatus     int
+	smallBody       string
+	calls           []string
+	traceErr        error
+	downloadElapsed map[string]time.Duration
 }
 
 func (f *fakeProber) Trace(ip string, port int, domain string) (netdirect.TraceResult, error) {
@@ -35,9 +37,15 @@ func (f *fakeProber) Trace(ip string, port int, domain string) (netdirect.TraceR
 	return netdirect.TraceResult{OK: true, LatencyMs: pt, Colo: "HKG"}, nil
 }
 
-func (f *fakeProber) Download(ip string, port int, bytesCount int) (int, int, time.Duration, error) {
+func (f *fakeProber) Download(ip string, port int, domain string, bytesCount int) (int, int, time.Duration, error) {
 	f.calls = append(f.calls, "download:"+ip)
-	return 200, bytesCount, time.Second, nil
+	elapsed := time.Second
+	if f.downloadElapsed != nil {
+		if v, ok := f.downloadElapsed[ip]; ok {
+			elapsed = v
+		}
+	}
+	return 200, bytesCount, elapsed, nil
 }
 
 func (f *fakeProber) Head(ip string, port int, domain string) (netdirect.HttpResult, error) {
@@ -392,5 +400,29 @@ func TestRecheckMissKeepsBaselineWithRecheckNumbers(t *testing.T) {
 	}
 	if d.BaselineMs == nil || *d.BaselineMs != 200 || d.CandidateMs != 190 {
 		t.Fatalf("复核数字应为 基线 200 候选 190，实际 %+v", d)
+	}
+}
+
+// 候选圈定必须按目标域名的 TTFB 走：实测 TTFB 差异（700ms~10s）远大于吞吐差异（18%）。
+func TestRankPrefersLowerTTFBOverSpeed(t *testing.T) {
+	cfg := baseCfg()
+	cfg.DownloadTest = true
+	p := &fakeProber{downloadElapsed: map[string]time.Duration{
+		"198.18.0.1": 2 * time.Second,
+		"198.18.0.2": 500 * time.Millisecond,
+	}}
+	svc := newTestService(t, cfg, p, "127.0.0.1 localhost\n")
+	ranked, speeds, err := svc.rankCandidates(p, []selector.Candidate{
+		{IP: "198.18.0.1", LatencyMs: 100, Colo: "HKG"},
+		{IP: "198.18.0.2", LatencyMs: 400, Colo: "SJC"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranked) != 2 || ranked[0].IP != "198.18.0.1" {
+		t.Fatalf("应按 TTFB 排序，得到 %+v", ranked)
+	}
+	if !(speeds[0] < speeds[1]) {
+		t.Fatalf("速度数组必须仍与 IP 对齐（慢下载的排前面）: %v", speeds)
 	}
 }
