@@ -18,6 +18,8 @@ const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_VALIDITY: u64 = 30 * 24 * 60 * 60;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const ACME_SERVER: &str = "letsencrypt";
+const STAGING_SERVER: &str = "letsencrypt_test";
+const STAGING_TIMEOUT: Duration = Duration::from_secs(300);
 const ACME_SH_VERSION: &str = "3.1.7";
 const ACME_SH_SHA256: &str = "e068807a3e296dd3f45070335f9dc091ecfac3049faa1fb5e1ef89f7a9836655";
 const ACME_SH_MAX_ARCHIVE_BYTES: u64 = 5 * 1024 * 1024;
@@ -310,11 +312,13 @@ impl AcmeManager {
             let credentials = credentials
                 .map(|(token, zone)| (token.to_string(), zone.to_string()))
                 .or_else(|| stored_cloudflare_credentials(&domain));
-            if let Some((token, zone_id)) = credentials
-                && let Some(kind) =
+            if let Some((token, zone_id)) = credentials {
+                if let Some(kind) =
                     cloudflare_zone_probe(CLOUDFLARE_API_BASE, &token, &zone_id).await
-            {
-                return Err(AcmeCommandError::new(kind).into());
+                {
+                    return Err(AcmeCommandError::new(kind).into());
+                }
+                run_staging_issue(&domain, &token, &zone_id).await?;
             }
         }
 
@@ -725,6 +729,45 @@ fn stored_cloudflare_credentials_at(domain: &str, acme_home: &Path) -> Option<(S
 
 fn stored_cloudflare_credentials(domain: &str) -> Option<(String, String)> {
     stored_cloudflare_credentials_at(domain, Path::new(acme::HOME))
+}
+
+fn staging_issue_args_at(domain: &str, home: &Path, config_home: &Path) -> Result<Vec<String>> {
+    let domain = AcmeManager::validate_domain(domain)?;
+    Ok(vec![
+        "--issue".to_string(),
+        "--server".to_string(),
+        STAGING_SERVER.to_string(),
+        "--keylength".to_string(),
+        "ec-256".to_string(),
+        "--dns".to_string(),
+        DnsProvider::Cloudflare.acme_flag().to_string(),
+        "-d".to_string(),
+        domain,
+        "--force".to_string(),
+        "--home".to_string(),
+        home.to_string_lossy().into_owned(),
+        "--config-home".to_string(),
+        config_home.to_string_lossy().into_owned(),
+    ])
+}
+
+async fn run_staging_issue(domain: &str, token: &str, zone_id: &str) -> Result<()> {
+    tokio::fs::create_dir_all(acme::STAGING_CONFIG_HOME).await?;
+    let args = staging_issue_args_at(
+        domain,
+        Path::new(acme::HOME),
+        Path::new(acme::STAGING_CONFIG_HOME),
+    )?;
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    run_command_with_timeout(
+        acme::BIN,
+        &arg_refs,
+        &[("CF_Token", token), ("CF_Zone_ID", zone_id)],
+        STAGING_TIMEOUT,
+    )
+    .await?;
+    tighten_acme_permissions()?;
+    Ok(())
 }
 
 fn classify_acme_failure(
@@ -2591,5 +2634,35 @@ mod tests {
             stored_cloudflare_credentials_at("other.com", dir.path()),
             None
         );
+    }
+
+    #[test]
+    fn staging_issue_args_target_staging_and_isolate_config_home() {
+        let args = staging_issue_args_at(
+            "example.com",
+            Path::new(acme::HOME),
+            Path::new(acme::STAGING_CONFIG_HOME),
+        )
+        .unwrap();
+        for expected in [
+            "--issue",
+            "--server",
+            STAGING_SERVER,
+            "--dns",
+            "dns_cf",
+            "--force",
+            "--home",
+            acme::HOME,
+            "--config-home",
+            acme::STAGING_CONFIG_HOME,
+            "example.com",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing {expected}: {args:?}"
+            );
+        }
+        assert!(!args.iter().any(|arg| arg == "--install-cert"));
+        assert_ne!(acme::HOME, acme::STAGING_CONFIG_HOME);
     }
 }
