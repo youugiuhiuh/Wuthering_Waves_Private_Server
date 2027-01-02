@@ -175,3 +175,22 @@
   2. UAC 提权成功（Apply）与 UAC 取消（红色失败态、hosts/备份不变、无临时文件残留）均已实机验证；**管理员直启、GUI Rollback 的 UAC 流程**仍需在 UAC 安全桌面补测。
   3. 当前 hosts 已由成功的 Apply 写入 3 条受管映射，如需继续测试基线 keep 场景可直接再跑仅测速。
 - 环境备注：当前仓库目录带有 Low Mandatory Level/特殊 ACL（`icacls` 可查看），直接运行位于该目录的 exe 时 WebView2 创建 controller 报 `0x8000ffff`；测试前对 exe 执行 `icacls bin\cdn-ip-pref.exe /setintegritylevel Medium` 后正常（普通用户目录无此限制）。
+
+## 9. Windows run lock（OS 锁）补充测试（commit `14e7a82` 之后）
+
+Linux 已验证 `flock` 互斥；Windows 使用 `LockFileEx` + 普通用户/提权任务跨完整性级别，需要实测：
+
+- [ ] 普通用户 GUI 正在「仅测速」或「立即优选并写入」运行时，触发定时任务（任务计划程序运行 `CDN IP Pref Scheduled Apply`，或手动执行 `cdn-ip-pref.exe --scheduled-apply --config "%APPDATA%\cdn-ip-pref\config.json"`）：
+  - 预期：后启动者退出码 2，提示 `another run is already in progress`，日志追加 `SKIPPED: another run is already in progress`；不会并发扫速/写 hosts。
+- [ ] 定时任务（最高权限/不同完整性级别）持锁时，普通用户 GUI 点操作：
+  - 预期：UI 显示「后台定时任务运行中」并禁用按钮；直接调用返回 `ErrRunInProgress`，不删除锁、不并发运行。
+- [ ] 反向：GUI 持锁时，提权/不同账户的定时任务尝试获取同一把锁：
+  - 预期：被 `LockFileEx` 拒绝或返回 lock violation（不能因为 `OpenProcess` 权限误判或 ACL 打不开锁文件而并发成功）。
+  - 重点检查 `%APPDATA%\cdn-ip-pref\.cdn-ip-pref-run.lock` 的 ACL：普通用户与提权任务（同账户管理员令牌 / SYSTEM）是否都能打开并加锁；若出现 permission denied，应给锁文件显式 DACL（Authenticated Users / SYSTEM / Administrators）。
+- [ ] 运行中强杀进程（任务管理器结束 GUI 或 `taskkill /F /PID ...`）：
+  - 预期：再次启动/定时任务可立即获取锁（内核自动释放），无需等待，不需删除锁文件；锁文件保留为 sentinel。
+- [ ] 预先放一个空/乱码/旧 PID 内容的 `.cdn-ip-pref-run.lock`：
+  - 预期：不阻塞，首次获取锁成功（不再有 2 小时 stale 等待）。
+- [ ] 两个 GUI 实例或 `--scheduled-apply` 与 GUI 同时启动并发测试：
+  - 预期：只有一个真正执行，另一个快速返回冲突；确认没有两把锁同时成立。
+- [ ] 锁文件位置一致性：GUI 与定时任务的 `--config` 指向同一配置目录，否则会各自锁不同文件（检查任务 XML 里的 `--config` 路径与 GUI 的 `configPath`）。
