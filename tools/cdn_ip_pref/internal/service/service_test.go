@@ -262,6 +262,101 @@ func TestXHTTPDomainValidatedByTraceEvenIfRoot404(t *testing.T) {
 	}
 }
 
+// domainBaselineProber 让 DNS 基线（baselineIP）按域名返回不同 TTFB/429，
+// 其余候选 IP 返回 100ms。
+type domainBaselineProber struct {
+	*fakeProber
+	baselineIP   string
+	baselineTTFB map[string]float64
+	baseline429  map[string]bool
+}
+
+func (p *domainBaselineProber) Head(ip string, port int, domain string) (netdirect.HttpResult, error) {
+	if ip == p.baselineIP {
+		if p.baseline429[domain] {
+			return netdirect.HttpResult{Status: 429, TTFBMs: 50}, nil
+		}
+		ms := 50.0
+		if v, ok := p.baselineTTFB[domain]; ok {
+			ms = v
+		}
+		return netdirect.HttpResult{Status: 200, TTFBMs: ms}, nil
+	}
+	return netdirect.HttpResult{Status: 200, TTFBMs: 100}, nil
+}
+
+const clearedHosts = "# Copyright (c) 1993-2009 Microsoft Corp.\n#\n" +
+	"# localhost name resolution is handled within DNS itself.\n" +
+	"#\t127.0.0.1       localhost\n" +
+	"#\t::1             localhost\n"
+
+func TestMissingHostsMappingRestoresAllDomainsRegardlessOfThreshold(t *testing.T) {
+	cfg := baseCfg()
+	cfg.Domains = []string{"a.example.com", "b.example.com"}
+	cfg.DownloadTest = false
+	p := &domainBaselineProber{
+		fakeProber:   &fakeProber{},
+		baselineIP:   "203.0.113.9",
+		baselineTTFB: map[string]float64{"a.example.com": 200, "b.example.com": 50},
+	}
+	svc := newTestService(t, cfg, p, clearedHosts)
+	svc.DNSResolver = func(string, []string) string { return "203.0.113.9" }
+	res := svc.Run(false, false)
+	if !res.OK {
+		t.Fatalf("结果=%+v", res)
+	}
+	for _, d := range cfg.Domains {
+		if res.Entries[d] == "" {
+			t.Fatalf("hosts 缺失映射 %s 应写入最佳候选，实际结果=%+v", d, res)
+		}
+	}
+	raw, _ := os.ReadFile(svc.HostsPath)
+	text := string(raw)
+	for _, d := range cfg.Domains {
+		if !strings.Contains(text, d) {
+			t.Fatalf("hosts 缺少 %s：\n%s", d, text)
+		}
+	}
+	if !strings.Contains(text, hosts.BeginMark) || !strings.Contains(text, hosts.EndMark) {
+		t.Fatalf("hosts 受管区块缺失：\n%s", text)
+	}
+}
+
+func TestMissingHostsMappingBaseline429WritesCandidate(t *testing.T) {
+	cfg := baseCfg()
+	cfg.DownloadTest = false
+	p := &domainBaselineProber{
+		fakeProber:  &fakeProber{},
+		baselineIP:  "203.0.113.9",
+		baseline429: map[string]bool{"a.example.com": true},
+	}
+	svc := newTestService(t, cfg, p, clearedHosts)
+	svc.DNSResolver = func(string, []string) string { return "203.0.113.9" }
+	res := svc.Run(false, false)
+	if !res.OK || res.Entries["a.example.com"] == "" {
+		t.Fatalf("无旧映射且基线 429 时应写入最佳候选，结果=%+v", res)
+	}
+	if res.Decisions[0].Action != "switch" {
+		t.Fatalf("决策应为 switch：%+v", res.Decisions[0])
+	}
+}
+
+func TestExistingMappingBelowThresholdKeepsOld(t *testing.T) {
+	cfg := baseCfg()
+	cfg.DownloadTest = false
+	p := &domainBaselineProber{
+		fakeProber:   &fakeProber{},
+		baselineIP:   "203.0.113.9",
+		baselineTTFB: map[string]float64{"a.example.com": 50},
+	}
+	old := hosts.ReplaceBlock("127.0.0.1 localhost\n", map[string]string{"a.example.com": "203.0.113.9"}, "")
+	svc := newTestService(t, cfg, p, old)
+	res := svc.Run(false, false)
+	if !res.OK || res.Decisions[0].Action != "keep" || res.Entries["a.example.com"] != "203.0.113.9" {
+		t.Fatalf("已有映射且未达阈值时应保留旧映射，结果=%+v", res)
+	}
+}
+
 // recheckProber 让候选首次测量达标（100ms），复核测量不达标（190ms）。
 type recheckProber struct {
 	*fakeProber

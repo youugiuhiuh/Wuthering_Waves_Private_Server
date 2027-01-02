@@ -198,6 +198,7 @@ function translateNote(note: string): string {
     "site rate limited (429 x2)": "站点限流（连续 429 两次）",
     "recheck measurement invalid": "复核测量无效",
     "recheck did not beat threshold": "复核未达到切换阈值",
+    "hosts mapping missing; write best candidate": "受管区块缺失，写入最佳候选",
   };
   if (exact[note]) return exact[note];
   const restricted = /^edge IP restricted \((.+)\)$/.exec(note);

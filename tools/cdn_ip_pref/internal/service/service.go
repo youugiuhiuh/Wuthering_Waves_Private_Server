@@ -508,6 +508,13 @@ func (s *Service) decideDomain(p Prober, domain string, ranked []selector.Candid
 		ipCopy := best.cand.IP
 		return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: oldIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "already best"}, ipCopy), false, nil, nil
 	}
+	if oldIP == "" {
+		// 受管区块中没有该域名的映射（hosts 被清空、首次运行或条目缺失）时，
+		// 切换阈值只用于比较已有映射；这里直接写入当前最佳候选，避免“只写入触发阈值的域名，
+		// 其余已丢失域名继续空缺”。DNS 基线仍记录在决策里供展示。
+		ipCopy := best.cand.IP
+		return withMeta(Decision{Domain: domain, Action: "switch", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "hosts mapping missing; write best candidate"}, ipCopy), true, &ipCopy, nil
+	}
 	if baselineRateLimited {
 		ipCopy := best.cand.IP
 		return withMeta(Decision{Domain: domain, Action: "keep", CandidateIP: &ipCopy, BaselineIP: baselineIP, BaselineMs: baselineMs, CandidateMs: bestMs, Note: "baseline 429; keep old"}, ipCopy), false, nil, nil
