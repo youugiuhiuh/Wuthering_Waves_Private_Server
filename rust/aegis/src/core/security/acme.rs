@@ -306,6 +306,17 @@ impl AcmeManager {
                 ]
             })
             .unwrap_or_default();
+        if matches!(provider, DnsProvider::Cloudflare) {
+            let credentials = credentials
+                .map(|(token, zone)| (token.to_string(), zone.to_string()))
+                .or_else(|| stored_cloudflare_credentials(&domain));
+            if let Some((token, zone_id)) = credentials
+                && let Some(kind) =
+                    cloudflare_zone_probe(CLOUDFLARE_API_BASE, &token, &zone_id).await
+            {
+                return Err(AcmeCommandError::new(kind).into());
+            }
+        }
 
         let command_result =
             execute_acme_sequence(commands, environment, |args, environment| async move {
@@ -701,6 +712,19 @@ async fn cloudflare_zone_probe(
         Ok(body) => cloudflare_preflight_kind(status, &body),
         Err(_) => Some(AcmeFailureKind::Network),
     }
+}
+
+fn stored_cloudflare_credentials_at(domain: &str, acme_home: &Path) -> Option<(String, String)> {
+    let path = AcmeManager::ecc_domain_config_path_at(domain, acme_home).ok()?;
+    let config = fs::read_to_string(path).ok()?;
+    Some((
+        assignment_value(&config, "CF_Token")?.to_string(),
+        assignment_value(&config, "CF_Zone_ID")?.to_string(),
+    ))
+}
+
+fn stored_cloudflare_credentials(domain: &str) -> Option<(String, String)> {
+    stored_cloudflare_credentials_at(domain, Path::new(acme::HOME))
 }
 
 fn classify_acme_failure(
@@ -2546,6 +2570,26 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer test-token"),
             "{request}"
+        );
+    }
+
+    #[test]
+    fn stored_cloudflare_credentials_reads_domain_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let domain_dir = dir.path().join("example.com_ecc");
+        std::fs::create_dir_all(&domain_dir).unwrap();
+        std::fs::write(
+            domain_dir.join("example.com.conf"),
+            "Le_Domain='example.com'\nCF_Token='tok'\nCF_Zone_ID='zone'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            stored_cloudflare_credentials_at("example.com", dir.path()),
+            Some(("tok".to_string(), "zone".to_string()))
+        );
+        assert_eq!(
+            stored_cloudflare_credentials_at("other.com", dir.path()),
+            None
         );
     }
 }
