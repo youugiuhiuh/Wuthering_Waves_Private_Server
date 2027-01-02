@@ -24,7 +24,7 @@
 
 1. 预检 HTTP 真实调用（URL 拼接、`Authorization: Bearer` 头）：拼错会变成"永远通过"或"永远 403 把用户锁在凭据步骤"。→ Task 1 的本地假 HTTP 服务器测试钉住请求行与头。
 2. 续期时域名 conf 读不到 `CF_Token`/`CF_Zone_ID`：必须跳过预检而不是 panic 或返回错误。→ Task 2 的 `stored_cloudflare_credentials_at` 空 conf 测试。
-3. staging 里已有同域名 conf 时 `--issue` 会 "Domains not changed. Skipping… Add '--force'"：漏 `--force` 会让 staging 永远"成功"。→ Task 3 的参数测试断言包含 `--force`。
+3. staging 里已有同域名 conf 时 `--issue` 会 "Domains not changed. Skipping… Add '--force'"（仅当 staging 里已成功签发、`Le_NextRenewTime` 已写入；失败过的域名重跑不会 skip，2027-01-02 实测）：漏 `--force` 会让 staging 在成功过一次后永远"成功"。→ Task 3 的参数测试断言包含 `--force`。
 4. staging 状态不许污染生产 acme.sh 域名状态（`Le_*` 字段）：`--home` 与 `--config-home` 必须分离。→ Task 3 参数测试断言两者不同且分别等于 `/root/.acme.sh` 与 `/root/.acme.sh-staging`。
 5. 预检返回 429/5xx 不能当成凭据错误（否则让用户白改 token）。→ Task 1 分类测试断言 429/502 → `AcmeFailureKind::Network`。
 
@@ -52,6 +52,8 @@ fn cloudflare_preflight_classifies_zone_probe_results() {
         (200, r#"{"success":true,"errors":[],"result":{"id":"z"}}"#, None),
         (403, r#"{"success":false,"errors":[{"code":9109,"message":"Invalid access token"}]}"#, Some(AcmeFailureKind::Authentication)),
         (200, r#"{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}]}"#, Some(AcmeFailureKind::Authentication)),
+        // 2027-01-02 服务器实测：token 有效但 zone 不在其 scope 内时 CF 返回 400 + 1001。
+        (400, r#"{"success":false,"errors":[{"code":1001,"message":"Invalid zone identifier"}]}"#, Some(AcmeFailureKind::Scope)),
         (200, r#"{"success":false,"errors":[{"code":7003,"message":"No route for the URI"}]}"#, Some(AcmeFailureKind::Scope)),
         (429, r#"{"success":false,"errors":[]}"#, Some(AcmeFailureKind::Network)),
         (502, "bad gateway", Some(AcmeFailureKind::Network)),
