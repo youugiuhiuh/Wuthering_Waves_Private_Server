@@ -122,6 +122,14 @@
 - [ ] Xray-core TUN（Windows，`autoSystemRoutingTable` + `autoOutboundsInterface=auto`）：出站显示物理网卡，仅测速成功，候选 trace/吞吐正常；
   - 若同时开启 `autoSystemWfpBlockLeak` 且覆盖 TCP/UDP/`all`，其他进程直连会被 WFP 拦截，记录该失败为预期 fail-closed（不能误判为选中 TUN）。
 - [ ] sing-box TUN（Windows，`auto_route=true`、`strict_route=true`；Windows 无 `auto_redirect`）：出站显示物理网卡，仅测速成功，日志无 `DirectBindError`，hosts 不变。
+- [ ] 定时任务路径同样验证（Xray-core TUN 与 sing-box TUN 各一次）：用任务计划程序手动触发，或执行与任务 XML 相同的命令：
+  ```powershell
+  & ".\bin\cdn-ip-pref.exe" --scheduled-apply --config "$env:APPDATA\cdn-ip-pref-locktest\config.json"
+  echo "exit=$LASTEXITCODE"
+  ```
+  - 预期：`--scheduled-apply` 与 GUI 走同一 `service.Run` / `netdirect.ResolveOutbound`，自动选物理网卡并成功完成（exit 0），日志记录本次结果，hosts 按正常规则更新；
+  - 预期：`outbound_interface` 显式填 TUN 名称或 TUN ifIndex 时，定时任务同样拒绝并失败（非 0 退出 / `FAILED` 日志），hosts 不变；
+  - 注意：定时任务必须与 GUI 使用同一 `--config` 配置目录，且配置 `require_direct=true`；若设 `false` 则仍允许未绑定降级，TUN 下可能走 TUN。
 - [ ] 记录探测日志中的候选 IP/延迟/吞吐，并与关闭 TUN 的结果对比，确认没有经 TUN 代理路径转发；强制直连不能读取代理环境变量/系统代理或降级。
 
 ## 8. 记录带回
