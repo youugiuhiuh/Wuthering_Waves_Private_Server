@@ -201,22 +201,33 @@ pub async fn handle_message(
                                         });
                                     }
                                     Err(e) => {
+                                        let reenter = needs_credential_reentry(&e);
                                         state
                                             .transition_domain_input(
                                                 target_str,
                                                 DomainInputStep::Processing,
-                                                DomainInputStep::AwaitDomain,
+                                                if reenter {
+                                                    DomainInputStep::AwaitCredentials(provider)
+                                                } else {
+                                                    DomainInputStep::AwaitDomain
+                                                },
                                                 None,
                                             )
                                             .await;
+                                        let failure = t!("domain.cert_fail", "0" => localized_acme_failure(&e))
+                                            .to_string();
+                                        let text = if reenter {
+                                            format!(
+                                                "{failure}\n\n{}",
+                                                provider_credential_guidance(provider)
+                                            )
+                                        } else {
+                                            failure
+                                        };
                                         adapter
                                             .send_message(
                                                 target,
-                                                MessageContent {
-                                                    text: t!("domain.cert_fail", "0" => localized_acme_failure(&e))
-                                                        .to_string(),
-                                                    markup: None,
-                                                },
+                                                MessageContent { text, markup: None },
                                             )
                                             .await?;
                                         return Ok(MessageAction::Handled);
@@ -571,11 +582,23 @@ pub(crate) fn provider_credential_guidance(provider: DnsProvider) -> String {
     format!("{prompt}\n\n{}", t!("domain.cred_security_warning"))
 }
 
-fn localized_acme_failure(error: &anyhow::Error) -> String {
-    match error
+fn acme_failure_kind(error: &anyhow::Error) -> Option<AcmeFailureKind> {
+    error
         .downcast_ref::<AcmeCommandError>()
         .map(|error| error.kind())
-    {
+}
+
+/// 自动续期用的是 acme.sh 里存档的旧凭据，凭据类失败（令牌失效、区域/权限不匹配）
+/// 继续回到 AwaitDomain 只会拿同一份旧凭据反复失败，必须让用户重新输入 API_TOKEN/ZONE_ID。
+fn needs_credential_reentry(error: &anyhow::Error) -> bool {
+    matches!(
+        acme_failure_kind(error),
+        Some(AcmeFailureKind::Authentication | AcmeFailureKind::Scope)
+    )
+}
+
+fn localized_acme_failure(error: &anyhow::Error) -> String {
+    match acme_failure_kind(error) {
         Some(AcmeFailureKind::Authentication) => t!("domain.acme_auth_error").to_string(),
         Some(AcmeFailureKind::Scope) => t!("domain.acme_scope_error").to_string(),
         Some(AcmeFailureKind::Dns) => t!("domain.acme_dns_error").to_string(),
@@ -2405,6 +2428,19 @@ mod tests {
             certificate_progress_message("example.com", AcmeCertificateOperation::Renew),
             t!("domain.cert_renew").to_string()
         );
+    }
+
+    #[test]
+    fn credential_failures_require_reentering_credentials() {
+        let error = |kind| anyhow::Error::new(AcmeCommandError::new(kind));
+        assert!(needs_credential_reentry(&error(AcmeFailureKind::Scope)));
+        assert!(needs_credential_reentry(&error(
+            AcmeFailureKind::Authentication
+        )));
+        assert!(!needs_credential_reentry(&error(AcmeFailureKind::Dns)));
+        assert!(!needs_credential_reentry(&error(AcmeFailureKind::Network)));
+        assert!(!needs_credential_reentry(&error(AcmeFailureKind::Unknown)));
+        assert!(!needs_credential_reentry(&anyhow::anyhow!("boom")));
     }
 
     #[test]
