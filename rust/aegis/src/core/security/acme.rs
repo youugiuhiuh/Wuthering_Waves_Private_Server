@@ -4,7 +4,9 @@ use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 use std::{
     fmt, fs,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Output, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -90,6 +92,80 @@ impl fmt::Display for AcmeCommandError {
 }
 
 impl std::error::Error for AcmeCommandError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcmeStageEvent {
+    TrialStarting,
+    ProductionStarting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcmeFailureStage {
+    Preflight,
+    Trial,
+    Production,
+}
+
+impl AcmeFailureStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Preflight => "preflight",
+            Self::Trial => "trial",
+            Self::Production => "production",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AcmeStageError {
+    kind: AcmeFailureKind,
+    stage: AcmeFailureStage,
+}
+
+impl AcmeStageError {
+    pub fn new(kind: AcmeFailureKind, stage: AcmeFailureStage) -> Self {
+        Self { kind, stage }
+    }
+
+    pub fn kind(&self) -> AcmeFailureKind {
+        self.kind
+    }
+
+    pub fn stage(&self) -> AcmeFailureStage {
+        self.stage
+    }
+}
+
+impl fmt::Display for AcmeStageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}/{}",
+            AcmeCommandError::new(self.kind).code(),
+            self.stage().label()
+        )
+    }
+}
+
+impl std::error::Error for AcmeStageError {}
+
+pub(crate) type AcmeStageFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+pub(crate) type AcmeProgress<'a> =
+    &'a (dyn Fn(AcmeStageEvent) -> AcmeStageFuture<'a> + Send + Sync);
+
+pub(crate) fn acme_error_kind(error: &anyhow::Error) -> Option<AcmeFailureKind> {
+    if let Some(staged) = error.downcast_ref::<AcmeStageError>() {
+        return Some(staged.kind());
+    }
+    error
+        .downcast_ref::<AcmeCommandError>()
+        .map(AcmeCommandError::kind)
+}
+
+fn stage_error(stage: AcmeFailureStage, error: anyhow::Error) -> anyhow::Error {
+    let kind = acme_error_kind(&error).unwrap_or(AcmeFailureKind::Unknown);
+    AcmeStageError::new(kind, stage).into()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XhttpDeployMode {
@@ -275,13 +351,16 @@ impl AcmeManager {
             .then_some(paths)
     }
 
+    // AcmeProgress 是 crate 内类型，保留 issue_cert 的既有 pub 签名。
+    #[allow(private_interfaces)]
     pub async fn issue_cert(
         domain: &str,
         provider: DnsProvider,
         credentials: Option<(&str, &str)>,
+        progress: Option<AcmeProgress<'_>>,
     ) -> Result<CertPaths> {
         let operation = Self::operation_for_domain(domain)?;
-        Self::issue_cert_for_operation(domain, provider, credentials, operation).await
+        Self::issue_cert_for_operation(domain, provider, credentials, operation, progress).await
     }
 
     pub(crate) async fn issue_cert_for_operation(
@@ -289,6 +368,7 @@ impl AcmeManager {
         provider: DnsProvider,
         credentials: Option<(&str, &str)>,
         operation: AcmeCertificateOperation,
+        progress: Option<AcmeProgress<'_>>,
     ) -> Result<CertPaths> {
         let domain = Self::validate_domain(domain)?;
         let paths = Self::cert_paths(&domain)?;
@@ -316,9 +396,17 @@ impl AcmeManager {
                 if let Some(kind) =
                     cloudflare_zone_probe(CLOUDFLARE_API_BASE, &token, &zone_id).await
                 {
-                    return Err(AcmeCommandError::new(kind).into());
+                    return Err(AcmeStageError::new(kind, AcmeFailureStage::Preflight).into());
                 }
-                run_staging_issue(&domain, &token, &zone_id).await?;
+                if let Some(progress) = progress {
+                    progress(AcmeStageEvent::TrialStarting).await?;
+                }
+                run_staging_issue(&domain, &token, &zone_id)
+                    .await
+                    .map_err(|error| stage_error(AcmeFailureStage::Trial, error))?;
+                if let Some(progress) = progress {
+                    progress(AcmeStageEvent::ProductionStarting).await?;
+                }
             }
         }
 
@@ -336,7 +424,7 @@ impl AcmeManager {
             .await;
         tighten_acme_permissions()?;
         tighten_cert_permissions(&paths)?;
-        command_result?;
+        command_result.map_err(|error| stage_error(AcmeFailureStage::Production, error))?;
         if !certificate_files_valid(
             &domain,
             &paths,
@@ -344,7 +432,10 @@ impl AcmeManager {
         )
         .await
         {
-            bail!("ACME command produced invalid certificate material");
+            return Err(stage_error(
+                AcmeFailureStage::Production,
+                anyhow::anyhow!("ACME command produced invalid certificate material"),
+            ));
         }
         Ok(paths)
     }
@@ -1524,6 +1615,25 @@ mod tests {
         assert!(!error.contains("token-secret"));
         assert!(!error.contains("account-secret"));
         assert!(!error.contains("private detail"));
+    }
+
+    #[test]
+    fn stage_error_keeps_kind_and_reports_stage() {
+        let staged: anyhow::Error =
+            AcmeStageError::new(AcmeFailureKind::Authentication, AcmeFailureStage::Preflight)
+                .into();
+        assert_eq!(
+            acme_error_kind(&staged),
+            Some(AcmeFailureKind::Authentication)
+        );
+        assert_eq!(
+            staged.downcast_ref::<AcmeStageError>().map(|e| e.stage()),
+            Some(AcmeFailureStage::Preflight)
+        );
+        let plain: anyhow::Error = AcmeCommandError::new(AcmeFailureKind::Scope).into();
+        assert_eq!(acme_error_kind(&plain), Some(AcmeFailureKind::Scope));
+        assert_eq!(acme_error_kind(&anyhow::anyhow!("boom")), None);
+        assert!(staged.to_string().contains("preflight"));
     }
 
     #[test]

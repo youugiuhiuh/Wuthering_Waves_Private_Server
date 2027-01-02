@@ -189,7 +189,7 @@ pub async fn handle_message(
                                     )
                                     .await?;
                                 match AcmeManager::issue_cert_for_operation(
-                                    &domain, provider, None, operation,
+                                    &domain, provider, None, operation, None,
                                 )
                                 .await
                                 {
@@ -339,6 +339,7 @@ pub async fn handle_message(
                                     domain,
                                     selected_provider,
                                     Some((token, key)),
+                                    None,
                                 )
                                 .await
                                 {
