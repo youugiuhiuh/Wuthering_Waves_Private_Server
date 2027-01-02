@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,15 +47,35 @@ type TraceResult struct {
 }
 
 type WinRoute struct {
-	Index  int
-	Alias  string
-	Metric int
+	Index    int
+	Alias    string
+	Metric   int
+	IfType   int
+	Virtual  bool
+	Hardware bool
+	HasInfo  bool
 }
 
 var excludedPrefixes = []string{"lo", "tun", "utun", "wg", "sing", "tap", "docker", "veth", "br-", "zt"}
 var winExcluded = []string{"tun", "utun", "wireguard", "wg", "sing", "mihomo", "clash", "v2ray", "tailscale", "warp", "loopback", "openvpn", "tap", "zerotier", "oray"}
 
 func LinuxDefaultInterface(routeText string) (string, bool) {
+	return linuxDefaultInterface(routeText, func(name string) bool {
+		return !linuxNameExcluded(name)
+	})
+}
+
+func linuxNameExcluded(name string) bool {
+	low := strings.ToLower(name)
+	for _, p := range excludedPrefixes {
+		if strings.HasPrefix(low, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func linuxDefaultInterface(routeText string, accept func(string) bool) (string, bool) {
 	bestMetric := -1
 	bestIface := ""
 	tie := false
@@ -71,18 +92,7 @@ func LinuxDefaultInterface(routeText string) (string, bool) {
 		if cols[1] != "00000000" || flags&0x2 == 0 {
 			continue
 		}
-		low := strings.ToLower(cols[0])
-		if low == "lo" {
-			continue
-		}
-		excluded := false
-		for _, p := range excludedPrefixes {
-			if strings.HasPrefix(low, p) {
-				excluded = true
-				break
-			}
-		}
-		if excluded {
+		if accept != nil && !accept(cols[0]) {
 			continue
 		}
 		if bestMetric == -1 || metric < bestMetric {
@@ -99,19 +109,52 @@ func LinuxDefaultInterface(routeText string) (string, bool) {
 	return bestIface, true
 }
 
+// isPhysicalLinuxInterfaceAt filters by sysfs device type rather than interface
+// name, so any TUN/VPN/bridge/veth adapter is excluded even when its name is arbitrary.
+func isPhysicalLinuxInterfaceAt(root, name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	base := filepath.Join(root, name)
+	rawType, err := os.ReadFile(filepath.Join(base, "type"))
+	if err != nil {
+		return false
+	}
+	ifType, err := strconv.Atoi(strings.TrimSpace(string(rawType)))
+	if err != nil || ifType == 65534 || ifType == 772 { // ARPHRD_NONE, ARPHRD_LOOPBACK
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(base, "tun_flags")); err == nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(base, "bridge")); err == nil {
+		return false
+	}
+	rawFlags, err := os.ReadFile(filepath.Join(base, "flags"))
+	if err != nil {
+		return false
+	}
+	flags, err := strconv.ParseUint(strings.TrimSpace(string(rawFlags)), 0, 32)
+	if err != nil || flags&0x1 == 0 || flags&0x8 != 0 { // IFF_UP, IFF_LOOPBACK
+		return false
+	}
+	if ifType == 512 { // ARPHRD_PPP (PPPoE has no device symlink)
+		return true
+	}
+	if flags&0x10 != 0 { // IFF_POINTOPOINT: tunnel unless physical PPP
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(base, "device")); err != nil {
+		return false
+	}
+	return true
+}
+
 func SelectWindowsInterface(routes []WinRoute) *Outbound {
 	var best *WinRoute
 	for i := range routes {
 		r := routes[i]
-		low := strings.ToLower(r.Alias)
-		bad := false
-		for _, x := range winExcluded {
-			if strings.Contains(low, x) {
-				bad = true
-				break
-			}
-		}
-		if bad {
+		if !windowsRouteAllowed(r) {
 			continue
 		}
 		if best == nil || r.Metric < best.Metric {
@@ -192,13 +235,18 @@ func ResolveOutbound(configured, platform string) (Outbound, error) {
 			if err != nil {
 				return Outbound{}, bindErrf("未知的网卡：%s", configured)
 			}
+			if !isPhysicalLinuxInterfaceAt("/sys/class/net", configured) {
+				return Outbound{}, bindErrf("网卡 %s 是 TUN/虚拟网卡，不能作为直连出站", configured)
+			}
 			return Outbound{Interface: configured, Index: iface.Index}, nil
 		}
 		raw, err := os.ReadFile("/proc/net/route")
 		if err != nil {
 			return Outbound{}, bindErrf("无法读取 /proc/net/route：%v", err)
 		}
-		name, ok := LinuxDefaultInterface(string(raw))
+		name, ok := linuxDefaultInterface(string(raw), func(name string) bool {
+			return !linuxNameExcluded(name) && isPhysicalLinuxInterfaceAt("/sys/class/net", name)
+		})
 		if !ok {
 			return Outbound{}, bindErrf("无法自动探测物理默认路由网卡（只有 TUN 或存在歧义？），请在配置里指定 outbound_interface")
 		}
