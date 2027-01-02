@@ -143,13 +143,17 @@
   ```
   预期退出码 0（失败时为 1），日志有 `applied` 报告，`/etc/hosts` 符合预期。
 - [ ] 无效配置（`outbound_interface` 填不存在的网卡且 `require_direct=true`）通过 systemd 服务运行：退出码 1，日志 `FAILED: ...`（报 unknown network interface/cannot resolve 类错误），hosts 不变。
-- [ ] 锁文件互斥：
-  - 手动创建 `~/.config/cdn-ip-pref/.cdn-ip-pref-run.lock`（新文件）后运行 `--scheduled-apply`：退出码 2，提示 another run in progress；
-  - 将锁文件 mtime 改为 3 小时前再运行：旧锁被清理并正常执行；
+- [ ] 锁文件互斥（OS 建议锁 `flock`，空/旧锁文件不再阻塞，锁文件永不删除）：
+  - 用另一个进程持有锁再运行 `--scheduled-apply`：例如
+    ```bash
+    flock -n -x ~/.config/cdn-ip-pref/.cdn-ip-pref-run.lock -c 'sleep 5' &
+    bin/cdn-ip-pref --scheduled-apply --config "$HOME/.config/cdn-ip-pref/config.json"; echo "exit=$?"  # 预期 2
+    ```
+  - 等待持锁进程退出或 kill 后再次运行：应自动可获取锁（内核释放），无需手工删除锁文件或等待 stale；
   - 定时任务运行期间在 GUI 点「立即优选并写入/仅测速」：应被同一把锁拒绝并显示 `another run is in progress`（不会同时写 hosts）。
-- [ ] 运行结束后锁文件自动删除：
+- [ ] 运行结束后锁文件仍保留（作为 flock 载体，不删除），但已解锁：
   ```bash
-  ls -la ~/.config/cdn-ip-pref/.cdn-ip-pref-run.lock 2>/dev/null || echo "lock cleaned"
+  ls -la ~/.config/cdn-ip-pref/.cdn-ip-pref-run.lock   # 文件存在；fuser/flock 测试可重新获取锁
   ```
 
 ### 3.4 重启与安全加固

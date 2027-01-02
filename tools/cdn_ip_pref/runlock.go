@@ -2,87 +2,71 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
+	"sync"
+	"sync/atomic"
 )
 
 // ErrRunInProgress identifies a conflict with another optimization run
 // (a manual GUI run or a scheduled headless run) holding the run lock.
 var ErrRunInProgress = errors.New("已有一次运行正在进行中")
 
+// selfLocks tracks run locks held by this process (separate OS handles still
+// conflict with each other, but backgroundRunActive must not report our own run).
+var selfLocks atomic.Int32
+
 func lockFilePath(dir string) string {
 	return filepath.Join(dir, ".cdn-ip-pref-run.lock")
 }
 
-func lockPID(path string) int {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
-		return 0
-	}
-	pid, err := strconv.Atoi(fields[0])
-	if err != nil || pid <= 0 {
-		return 0
-	}
-	return pid
-}
-
-func lockIsDeadOrStale(path string, st os.FileInfo) bool {
-	if time.Since(st.ModTime()) > 2*time.Hour {
-		return true
-	}
-	if pid := lockPID(path); pid > 0 && pid != os.Getpid() && !processAlive(pid) {
-		return true
-	}
-	return false
-}
-
-// backgroundRunActive reports whether another process (typically the
-// scheduled headless task) currently holds the run lock.
-func backgroundRunActive(dir string) bool {
-	path := lockFilePath(dir)
-	st, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	if lockIsDeadOrStale(path, st) {
-		return false
-	}
-	if pid := lockPID(path); pid == os.Getpid() {
-		return false
-	}
-	return true
-}
-
 // acquireRunLock prevents manual GUI runs and scheduled headless runs from
-// writing hosts at the same time. A stale lock older than two hours is removed.
+// writing hosts at the same time. It uses an OS advisory lock (flock on Unix,
+// LockFileEx on Windows): the kernel releases it automatically if the process
+// crashes, so the lock file is intentionally never deleted.
 func acquireRunLock(dir string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	path := lockFilePath(dir)
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().Unix())
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		if st, serr := os.Stat(path); serr == nil && lockIsDeadOrStale(path, st) {
-			_ = os.Remove(path)
-			continue
-		}
-		return nil, ErrRunInProgress
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if errors.Is(err, os.ErrPermission) {
+		// e.g. the file was created by a root scheduled task with 0644; flock/LockFileEx
+		// still work on a read-only handle, so fall back instead of failing.
+		f, err = os.OpenFile(path, os.O_RDONLY, 0)
 	}
-	return nil, ErrRunInProgress
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFileExclusive(f); err != nil {
+		_ = f.Close()
+		if errors.Is(err, ErrRunInProgress) {
+			return nil, ErrRunInProgress
+		}
+		return nil, err
+	}
+	selfLocks.Add(1)
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_ = unlockFile(f)
+			_ = f.Close()
+			selfLocks.Add(-1)
+		})
+	}
+	return release, nil
+}
+
+// backgroundRunActive reports whether another process (typically the
+// scheduled headless task) currently holds the run lock.
+func backgroundRunActive(dir string) bool {
+	if selfLocks.Load() > 0 {
+		return false
+	}
+	release, err := acquireRunLock(dir)
+	if err == nil {
+		release()
+		return false
+	}
+	return errors.Is(err, ErrRunInProgress)
 }

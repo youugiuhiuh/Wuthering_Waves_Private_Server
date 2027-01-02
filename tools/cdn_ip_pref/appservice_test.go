@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -124,8 +123,16 @@ func TestRunConflictDoesNotMarkFailureAndDetectsBackground(t *testing.T) {
 	}
 	svc := NewAppService(cfgPath)
 	lock := filepath.Join(dir, ".cdn-ip-pref-run.lock")
-	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d %d\n", os.Getpid(), time.Now().Unix())), 0o600); err != nil {
+	// Simulate another holder: a plain PID file is no longer a lock.
+	if err := os.WriteFile(lock, []byte("999999 1700000000\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if svc.IsBackgroundRunning() {
+		t.Fatal("stale PID content without an OS lock must not count as running")
+	}
+	release, err := acquireRunLock(dir)
+	if err != nil {
+		t.Fatalf("legacy stale lock file must not block: %v", err)
 	}
 	if _, err := svc.Apply(); !errors.Is(err, ErrRunInProgress) {
 		t.Fatalf("expected ErrRunInProgress, got %v", err)
@@ -137,18 +144,11 @@ func TestRunConflictDoesNotMarkFailureAndDetectsBackground(t *testing.T) {
 	if st.LastError != "" || st.Result != nil {
 		t.Fatalf("conflict must not pollute failure state: %+v", st)
 	}
-	if err := os.WriteFile(lock, []byte("999999 1700000000\n"), 0o600); err != nil {
-		t.Fatal(err)
+	release()
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("lock file should persist as sentinel: %v", err)
 	}
 	if svc.IsBackgroundRunning() {
-		t.Fatal("dead process lock must not count as background running")
-	}
-	release, err := acquireRunLock(dir)
-	if err != nil {
-		t.Fatalf("dead process lock should be cleaned automatically: %v", err)
-	}
-	release()
-	if _, err := os.Stat(lock); !os.IsNotExist(err) {
-		t.Fatal("lock should be released")
+		t.Fatal("released lock must not count as background running")
 	}
 }
