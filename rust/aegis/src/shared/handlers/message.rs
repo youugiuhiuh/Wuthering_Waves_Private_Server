@@ -6,7 +6,8 @@ use rust_i18n::t;
 use crate::app::state::{XdriveWizardSession, XdriveWizardStep};
 use crate::common::{BotAdapter, InlineButton, Markup, MessageContent, TargetId};
 use crate::core::security::acme::{
-    AcmeCertificateOperation, AcmeCommandError, AcmeFailureKind, AcmeManager, XhttpDeployMode,
+    AcmeCertificateOperation, AcmeFailureKind, AcmeFailureStage, AcmeManager, AcmeStageError,
+    AcmeStageEvent, AcmeStageFuture, XhttpDeployMode, acme_error_kind,
 };
 use crate::core::types::{DnsProvider, DomainFlowSource, DomainInputState, DomainInputStep};
 use crate::core::xray::config::ConfigManager;
@@ -188,8 +189,26 @@ pub async fn handle_message(
                                         },
                                     )
                                     .await?;
+                                let progress = |event: AcmeStageEvent| -> AcmeStageFuture<'_> {
+                                    Box::pin(async move {
+                                        adapter
+                                            .send_message(
+                                                target,
+                                                MessageContent {
+                                                    text: acme_stage_message(event),
+                                                    markup: None,
+                                                },
+                                            )
+                                            .await
+                                            .map(|_| ())
+                                    })
+                                };
                                 match AcmeManager::issue_cert_for_operation(
-                                    &domain, provider, None, operation,
+                                    &domain,
+                                    provider,
+                                    None,
+                                    operation,
+                                    Some(&progress),
                                 )
                                 .await
                                 {
@@ -214,20 +233,15 @@ pub async fn handle_message(
                                                 None,
                                             )
                                             .await;
-                                        let failure = t!("domain.cert_fail", "0" => localized_acme_failure(&e))
-                                            .to_string();
-                                        let text = if reenter {
-                                            format!(
-                                                "{failure}\n\n{}",
-                                                provider_credential_guidance(provider)
-                                            )
-                                        } else {
-                                            failure
-                                        };
                                         adapter
                                             .send_message(
                                                 target,
-                                                MessageContent { text, markup: None },
+                                                MessageContent {
+                                                    text: certificate_failure_text(
+                                                        &e, provider, true,
+                                                    ),
+                                                    markup: None,
+                                                },
                                             )
                                             .await?;
                                         return Ok(MessageAction::Handled);
@@ -335,10 +349,25 @@ pub async fn handle_message(
                                     .domain
                                     .as_ref()
                                     .expect("domain must be present for credential step");
+                                let progress = |event: AcmeStageEvent| -> AcmeStageFuture<'_> {
+                                    Box::pin(async move {
+                                        adapter
+                                            .send_message(
+                                                target,
+                                                MessageContent {
+                                                    text: acme_stage_message(event),
+                                                    markup: None,
+                                                },
+                                            )
+                                            .await
+                                            .map(|_| ())
+                                    })
+                                };
                                 match AcmeManager::issue_cert(
                                     domain,
                                     selected_provider,
                                     Some((token, key)),
+                                    Some(&progress),
                                 )
                                 .await
                                 {
@@ -367,8 +396,11 @@ pub async fn handle_message(
                                             .send_message(
                                                 target,
                                                 MessageContent {
-                                                    text: t!("domain.cert_fail", "0" => localized_acme_failure(&e))
-                                                        .to_string(),
+                                                    text: certificate_failure_text(
+                                                        &e,
+                                                        selected_provider,
+                                                        false,
+                                                    ),
                                                     markup: None,
                                                 },
                                             )
@@ -583,9 +615,40 @@ pub(crate) fn provider_credential_guidance(provider: DnsProvider) -> String {
 }
 
 fn acme_failure_kind(error: &anyhow::Error) -> Option<AcmeFailureKind> {
-    error
-        .downcast_ref::<AcmeCommandError>()
-        .map(|error| error.kind())
+    acme_error_kind(error)
+}
+
+fn acme_stage_message(event: AcmeStageEvent) -> String {
+    match event {
+        AcmeStageEvent::TrialStarting => t!("domain.cert_preflight_ok").to_string(),
+        AcmeStageEvent::ProductionStarting => t!("domain.cert_trial_ok").to_string(),
+    }
+}
+
+fn certificate_failure_text(
+    error: &anyhow::Error,
+    provider: DnsProvider,
+    include_guidance: bool,
+) -> String {
+    let detail = localized_acme_failure(error);
+    let heading = match error
+        .downcast_ref::<AcmeStageError>()
+        .map(AcmeStageError::stage)
+    {
+        Some(AcmeFailureStage::Preflight) => t!("domain.cert_fail_preflight", "0" => detail),
+        Some(AcmeFailureStage::Trial) => t!("domain.cert_fail_trial", "0" => detail),
+        Some(AcmeFailureStage::Production) | None => t!("domain.cert_fail", "0" => detail),
+    };
+    let next_step = if needs_credential_reentry(error) {
+        if include_guidance {
+            provider_credential_guidance(provider)
+        } else {
+            t!("domain.cert_fail_reenter_creds").to_string()
+        }
+    } else {
+        t!("domain.cert_fail_next_step").to_string()
+    };
+    format!("{heading}\n\n{next_step}")
 }
 
 /// 自动续期用的是 acme.sh 里存档的旧凭据，凭据类失败（令牌失效、区域/权限不匹配）
@@ -2092,6 +2155,7 @@ mod tests {
     };
     use crate::core::i18n;
     use crate::core::i18n::Lang;
+    use crate::core::security::acme::AcmeCommandError;
     use crate::core::xray::routing::CustomDomainError;
     use crate::shared::types::TimeoutStatus;
     use anyhow::Result;
@@ -2441,6 +2505,68 @@ mod tests {
         assert!(!needs_credential_reentry(&error(AcmeFailureKind::Network)));
         assert!(!needs_credential_reentry(&error(AcmeFailureKind::Unknown)));
         assert!(!needs_credential_reentry(&anyhow::anyhow!("boom")));
+
+        let staged = |kind, stage| anyhow::Error::new(AcmeStageError::new(kind, stage));
+        assert!(needs_credential_reentry(&staged(
+            AcmeFailureKind::Authentication,
+            AcmeFailureStage::Preflight
+        )));
+        assert!(needs_credential_reentry(&staged(
+            AcmeFailureKind::Scope,
+            AcmeFailureStage::Trial
+        )));
+        assert!(!needs_credential_reentry(&staged(
+            AcmeFailureKind::Dns,
+            AcmeFailureStage::Trial
+        )));
+    }
+
+    #[serial]
+    #[test]
+    fn certificate_failure_text_names_stage_and_next_step() {
+        let provider = DnsProvider::Cloudflare;
+        let preflight: anyhow::Error =
+            AcmeStageError::new(AcmeFailureKind::Authentication, AcmeFailureStage::Preflight)
+                .into();
+        let text = certificate_failure_text(&preflight, provider, true);
+        assert!(
+            text.contains(
+                &t!("domain.cert_fail_preflight", "0" => localized_acme_failure(&preflight))
+                    .to_string()
+            )
+        );
+        assert!(text.contains(&provider_credential_guidance(provider)));
+
+        let trial: anyhow::Error =
+            AcmeStageError::new(AcmeFailureKind::Dns, AcmeFailureStage::Trial).into();
+        let text = certificate_failure_text(&trial, provider, false);
+        assert!(text.contains("ACME-DNS"));
+        assert!(text.contains(&t!("domain.cert_fail_next_step").to_string()));
+
+        let credential_trial: anyhow::Error =
+            AcmeStageError::new(AcmeFailureKind::Scope, AcmeFailureStage::Trial).into();
+        let text = certificate_failure_text(&credential_trial, provider, false);
+        assert!(text.contains(&t!("domain.cert_fail_reenter_creds").to_string()));
+
+        let production: anyhow::Error =
+            AcmeStageError::new(AcmeFailureKind::Network, AcmeFailureStage::Production).into();
+        let text = certificate_failure_text(&production, provider, false);
+        assert!(text.contains(
+            &t!("domain.cert_fail", "0" => localized_acme_failure(&production)).to_string()
+        ));
+    }
+
+    #[serial]
+    #[test]
+    fn acme_stage_messages_use_progress_keys() {
+        assert_eq!(
+            acme_stage_message(AcmeStageEvent::TrialStarting),
+            t!("domain.cert_preflight_ok").to_string()
+        );
+        assert_eq!(
+            acme_stage_message(AcmeStageEvent::ProductionStarting),
+            t!("domain.cert_trial_ok").to_string()
+        );
     }
 
     #[test]
